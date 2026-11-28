@@ -91,6 +91,32 @@ function hibuddyLink(item, { text = "" } = {}) {
   );
 }
 
+function productThumbnail(className, product, { server = sync.available } = {}) {
+  const { name = "", brand = "", type = "", category = "", subcategory = "", topic = "", image, hibuddyUrl } = product;
+  const sources = [Core.safeUrl(image, { httpsOnly: true })];
+  const known = /^https:\/\/hibuddy\.ca\/product\/([a-f0-9]{32})$/.exec(hibuddyUrl || "");
+  if (server && (known || (name && brand && (type || category || subcategory || topic)))) {
+    const params = known ? new URLSearchParams({ hibuddy: known[1] })
+      : new URLSearchParams({ name, brand, type, category, subcategory, topic });
+    sources.push(`/api/product-image?${params}`);
+  } else if (known) {
+    const base = `https://hibuddy.ca/assets/pics/${known[1]}`;
+    sources.push(`${base}.jpg`, `${base}.png`);
+  }
+
+  const placeholder = h("span", { class: `${className} ${className}-empty`, "aria-hidden": "true", text: (name?.[0] || "?").toUpperCase() });
+  const photos = [...new Set(sources.filter(Boolean))];
+  if (!photos.length) return placeholder;
+
+  const img = h("img", { class: className, alt: "", loading: "lazy", decoding: "async", referrerpolicy: "no-referrer" });
+  img.addEventListener("error", () => {
+    if (photos.length) img.src = photos.shift();
+    else img.replaceWith(placeholder);
+  });
+  img.src = photos.shift();
+  return img;
+}
+
 function chip(text, extraClass = "") {
   return h("span", { class: `chip ${extraClass}`.trim(), text });
 }

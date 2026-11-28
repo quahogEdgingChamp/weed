@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -82,6 +83,19 @@ class CatalogTest(unittest.TestCase):
         self.assertTrue(brands["status"]["regex"].search("Status carts are fine"))
         self.assertFalse(brands["status"]["regex"].search("what's the status of my order"))
         self.assertTrue(brands["iris"]["regex"].search("iris fantasm slaps"))
+
+    def test_refused_catalog_falls_back_to_the_saved_copy(self) -> None:
+        refused = research.SourceError("ocs.ca answered 429")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(research, "fetch_json", side_effect=refused):
+            cache = Path(tmp) / "ocs-catalog.json"
+            with self.assertRaises(research.SourceError):  # nothing saved yet: the run fails as before
+                research.load_catalog(Path(tmp), None, lambda _: None)
+            research.write_json(cache, [{"handle": "old"}])
+            old = time.time() - 16 * 86400
+            os.utime(cache, (old, old))
+            lines: list[str] = []
+            self.assertEqual(research.load_catalog(Path(tmp), None, lines.append), [{"handle": "old"}])
+            self.assertIn("16 days ago", lines[-1])
 
 
 class QuoteTest(unittest.TestCase):

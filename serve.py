@@ -12,6 +12,7 @@ Endpoints alongside the page's own files:
     GET  /api/snapshots         dated copies kept before risky writes
     GET  /api/snapshots/<name>  one of those copies, for preview and restore
     GET  /api/lookup            ?url=<ocs.ca product link> -> prefilled fields
+    GET  /api/product-image     ?name=&brand=&type= -> matching photo when available
     GET  /api/hibuddy           ?name=&brand=&type= -> 302 to the product's page on
                                 hibuddy.ca, or to a hibuddy search if none fits
     GET  /api/research          topics, whether Claude is available, the current
@@ -428,6 +429,9 @@ def make_handler(site_dir: Path, data_path: Path, backup_dir: Path, research_dir
                 self.send_snapshot(path.removeprefix("/api/snapshots/"))
             elif path == "/api/lookup":
                 self.send_lookup()
+            elif path == "/api/product-image":
+                if self.same_origin():
+                    self.send_product_image()
             elif path == "/api/hibuddy":
                 self.send_hibuddy()
             elif path == "/api/research":
@@ -637,13 +641,37 @@ def make_handler(site_dir: Path, data_path: Path, backup_dir: Path, research_dir
             url = (query.get("url") or [""])[0]
 
             try:
-                item = ocs.lookup(url)
+                item = ocs.lookup(url, cached_product=lambda handle: research.cached_catalog_product(research_dir, handle))
             except ocs.LinkError as error:
-                self.send_json({"error": str(error)}, status=error.status)
+                payload = {"error": str(error)}
+                if error.fallback_url:
+                    payload["fallbackUrl"] = error.fallback_url
+                self.send_json(payload, status=error.status)
                 return
 
-            item["lookedUpAt"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-            self.send_json({"item": item})
+            cached = "lookedUpAt" in item
+            item.setdefault("lookedUpAt", research.now_iso())
+            self.send_json({"item": item, "cached": cached})
+
+        def send_product_image(self) -> None:
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            name, brand, kind, category, subcategory, topic, hibuddy_id = (
+                (query.get(key) or [""])[0].strip()[:200]
+                for key in ("name", "brand", "type", "category", "subcategory", "topic", "hibuddy")
+            )
+            kind = research.store_kind({"ocs": {"category": category, "subcategory": subcategory}}, topic) or kind
+            photo = hibuddy.product_photo(name, brand, kind, hibuddy_id)
+            if not photo:
+                self.send_json({"error": "Product photo unavailable"}, status=404)
+                return
+            content_type, body = photo
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "private, max-age=3600")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
 
         def send_hibuddy(self) -> None:
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)

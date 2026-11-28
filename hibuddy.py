@@ -36,12 +36,14 @@ PRODUCT_URL = "https://hibuddy.ca/product/{id}"
 PRODUCT_PAGE = re.compile(r"https://hibuddy\.ca/product/([a-f0-9]{32})")
 SEARCH_URL = "https://hibuddy.ca/products/search?{query}"
 SAFE_ID = re.compile(r"[a-f0-9]{32}")
+PHOTO_URL = re.compile(r"https://hibuddy\.ca/assets/pics/([a-f0-9]{32})\.(?:jpe?g|png|webp)")
 # A browser-like agent is what hibuddy's own pages see, so it is the least
 # likely to be turned away.
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) cloudline-weed-chart/1.0"
 
 TIMEOUT_SECONDS = 10
 MAX_PAGE_BYTES = 4_000_000
+MAX_PHOTO_BYTES = 4_000_000
 CACHE_SECONDS = 24 * 3600
 # Seconds between two requests to hibuddy from this process. Faster than
 # about two a second for a few minutes and hibuddy stops answering.
@@ -77,8 +79,11 @@ PROCESS_WORDS = frozenset({"live", "resin", "rosin", "hash", "solventless", "dis
 DISPOSABLE_WORDS = frozenset({"aio", "disposable"})
 # A size says which pack, not which product, and hibuddy often leaves it out.
 SIZE = re.compile(r"\b\d+(?:\.\d+)?\s*(?:g|mg|ml)\b")
+PHOTO_FILLER = FILLER | {"pre", "roll", "rolls", "preroll", "prerolls", "pure", "cured"}
+PHOTO_PROCESSES = {"resin", "rosin", "distillate", "diamonds"}
 
 _cache: dict[tuple[str, str, str], tuple[float, str]] = {}
+_photo_cache: dict[tuple[str, str, str], tuple[float, str | None]] = {}
 _prices_cache: dict[tuple[str, float, float], tuple[float, list[dict[str, Any]]]] = {}
 _cache_lock = threading.Lock()
 _turn_lock = threading.Lock()
@@ -110,15 +115,17 @@ FLIGHT_CHUNK = re.compile(r'self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)')
 def fetch_page(url: str) -> str:
     """The page at `url`, after waiting for this process's turn."""
     global _last_request
-    if time.monotonic() < _resting_until:
-        raise Unavailable("hibuddy turned us away a few minutes ago; not asking again yet")
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "text/html"})
     with _turn_lock:
+        if time.monotonic() < _resting_until:
+            raise Unavailable("hibuddy turned us away a few minutes ago; not asking again yet")
         time.sleep(max(0.0, _last_request + REQUEST_GAP - time.monotonic()))
         try:
             with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
                 return response.read(MAX_PAGE_BYTES).decode("utf-8", "replace")
         except (urllib.error.URLError, TimeoutError, OSError) as error:
+            if isinstance(error, urllib.error.HTTPError) and error.code == 429:
+                raise turned_away("hibuddy is temporarily rate-limiting requests") from error
             raise Unavailable(f"hibuddy did not answer ({error})") from error
         finally:
             _last_request = time.monotonic()
@@ -261,6 +268,92 @@ def find(name: str, brand: str = "", kind: str = "") -> str | None:
         return lookup(name, brand, kind)
     except Unavailable:
         return None
+
+
+def find_photo(name: str, brand: str, kind: str) -> str | None:
+    """Find a photo only when the product name, brand and format agree."""
+    categories = {"flower"} if kind == "flower" else CATEGORY_BY_TYPE.get(kind)
+    brand_words = words(brand)
+    name_words = set(words(SIZE.sub(" ", name.lower())))
+    identity = name_words - PHOTO_FILLER
+    if not (categories and brand_words and identity):
+        return None
+
+    key = (name.lower(), brand.lower(), kind)
+    with _cache_lock:
+        cached = _photo_cache.get(key)
+        if cached and time.monotonic() - cached[0] < CACHE_SECONDS:
+            return cached[1]
+
+    matches = []
+    try:
+        hits = search(f"{brand} {name}")
+    except Unavailable:
+        return None
+    for item in hits:
+        url = item.get("imageUrl")
+        photo = PHOTO_URL.fullmatch(url) if isinstance(url, str) else None
+        if not photo or photo[1] != item["id"]:
+            continue
+        if words(str(item.get("brand") or "")) != brand_words or str(item.get("category1") or "").lower() not in categories:
+            continue
+        their_words = set(words(SIZE.sub(" ", str(item.get("name") or "").lower())))
+        if not all(same_word(word, their_words) for word in identity):
+            continue
+        if kind in ("cart", "disposable") and bool(their_words & DISPOSABLE_WORDS) != (kind == "disposable"):
+            continue
+        ours, theirs = name_words & PHOTO_PROCESSES, their_words & PHOTO_PROCESSES
+        if ours and theirs and not ours & theirs:
+            continue
+        extra = sum(not same_word(word, identity) for word in their_words - PHOTO_FILLER)
+        matches.append(((len(ours & theirs), -extra), url))
+
+    best = max(matches, key=lambda match: match[0])[1] if matches else None
+    with _cache_lock:
+        _photo_cache[key] = (time.monotonic(), best)
+    return best
+
+
+class PhotoRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Photo URLs belong to a single host and path.
+        return None
+
+
+_photo_opener = urllib.request.build_opener(PhotoRedirects())
+
+
+def read_photo(url: str) -> tuple[str, bytes] | None:
+    if not PHOTO_URL.fullmatch(url):
+        return None
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "image/*"})
+    try:
+        with _photo_opener.open(request, timeout=TIMEOUT_SECONDS) as response:
+            body = response.read(MAX_PHOTO_BYTES + 1)
+    except (urllib.error.URLError, OSError):
+        return None
+    if len(body) > MAX_PHOTO_BYTES:
+        return None
+
+    # HiBuddy serves these as generic binary files. Use the actual format so
+    # browsers can display the photo with Content-Type and nosniff headers.
+    if body.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg", body
+    if body.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png", body
+    if body[:4] == b"RIFF" and body[8:12] == b"WEBP":
+        return "image/webp", body
+    return None
+
+
+def product_photo(name: str, brand: str, kind: str, product_id: str = "") -> tuple[str, bytes] | None:
+    if SAFE_ID.fullmatch(product_id):
+        for extension in ("jpg", "png", "webp"):
+            url = f"https://hibuddy.ca/assets/pics/{product_id}.{extension}"
+            if photo := read_photo(url):
+                return photo
+    url = find_photo(name, brand, kind)
+    return read_photo(url) if url else None
 
 
 # ── Store prices ───────────────────────────────────────────────────────────

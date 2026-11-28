@@ -130,15 +130,11 @@ function wishlistCard(item, match) {
   }
 
   const atTarget = typeof item.targetPrice === "number" && typeof item.price === "number" && item.price <= item.targetPrice;
-  const freshness = item.url
-    ? item.lookedUpAt
-      ? `OCS price, checked ${formatTimestamp(item.lookedUpAt)}`
-      : "OCS price at the time it was added"
-    : "Entered by hand";
-
-  const thumb = item.image
-    ? h("img", { class: "wish-thumb", src: item.image, alt: "", loading: "lazy", referrerpolicy: "no-referrer" })
-    : h("span", { class: "wish-thumb wish-thumb-empty", "aria-hidden": "true", text: (item.name[0] || "?").toUpperCase() });
+  let freshness = "Entered by hand";
+  if (item.url) {
+    freshness = typeof item.price !== "number" ? "OCS link saved"
+      : item.lookedUpAt ? `OCS price, checked ${formatTimestamp(item.lookedUpAt)}` : "OCS price at the time it was added";
+  }
 
   const chips = h("div", { class: "chip-row" });
   if (item.priority !== "normal") {
@@ -158,7 +154,7 @@ function wishlistCard(item, match) {
     h(
       "div",
       { class: "wish-head" },
-      thumb,
+      productThumbnail("wish-thumb", item),
       h(
         "div",
         { class: "wish-heading" },

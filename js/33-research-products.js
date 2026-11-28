@@ -111,6 +111,19 @@ function drawCards() {
   box.innerHTML = list.length
     ? list.map(card).join("")
     : `<p class="rs-empty">Nothing matches. <button class="btn btn-ghost btn-small" type="button" data-act="clear-filters">Clear filters</button></p>`;
+  qsa(".rs-card-head", box).forEach((head, index) => {
+    const product = list[index];
+    const ocs = product.ocs;
+    head.prepend(productThumbnail("rs-thumb", {
+      name: ocs?.title || product.name,
+      brand: ocs?.brand || product.brand,
+      category: ocs?.category,
+      subcategory: ocs?.subcategory,
+      topic: ui.report.topic?.key,
+      image: ocs?.image,
+      hibuddyUrl: product.hibuddy?.url,
+    }, { server: !READ_ONLY && sync.available }));
+  });
   refreshOwnership();
 }
 
@@ -150,7 +163,6 @@ function card(p) {
   const uses = goodForChips(p);
   return `<article class="card rs-card" id="rs-p-${esc(p.id)}" data-tier="${esc(p.tier)}">
     <div class="rs-card-head">
-      ${o && o.image ? `<img class="rs-thumb" src="${esc(o.image)}" alt="" loading="lazy" referrerpolicy="no-referrer" />` : `<span class="rs-thumb rs-thumb-empty" aria-hidden="true"></span>`}
       <div class="rs-card-title">
         <p class="rs-eyebrow">${esc(p.brand)}</p>
         <h3>${esc(p.name)}</h3>

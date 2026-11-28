@@ -170,7 +170,7 @@ async function fillFormFromOcs() {
   setStatus(elements.formOcsStatus, "Asking ocs.ca for the product…");
 
   try {
-    const item = await fetchLookup(url);
+    const { item, cached } = await fetchLookup(url);
     const values = wishToEntryValues(item);
     fillForm({ ...readFormValues(), ...values, purchaseDate: fields.purchaseDate.value || today() });
     state.drawer.sourceUrl = item.url || "";
@@ -184,6 +184,8 @@ async function fillFormFromOcs() {
         state.drawer.linkOriginal = entries[0].id;
       }
       setStatus(elements.formOcsStatus, `Filled in. You've bought this before (${formatDate(entries[0].purchaseDate)}), so it will show in that product's history.`, "ok");
+    } else if (cached) {
+      setStatus(elements.formOcsStatus, "Filled in from the saved OCS catalog. Check the price you actually paid.", "ok");
     } else {
       setStatus(elements.formOcsStatus, "Filled in from OCS. Check the price you actually paid.", "ok");
     }

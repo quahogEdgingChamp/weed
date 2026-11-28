@@ -4463,6 +4463,13 @@ button.rs-pick-name:hover {
   object-fit: contain;
 }
 
+.rs-thumb-empty {
+  display: grid;
+  place-items: center;
+  color: var(--ink-3);
+  font-weight: 600;
+}
+
 .rs-card-title h3 {
   margin: 2px 0 6px;
   font-size: 1.02rem;

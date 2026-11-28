@@ -16,7 +16,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Any, Callable
 
 PRODUCT_URL = "https://ocs.ca/products/{handle}.js"
 ALLOWED_HOSTS = frozenset({"ocs.ca", "www.ocs.ca"})
@@ -64,22 +64,40 @@ class LinkError(Exception):
     def __init__(self, message: str, status: int = 400):
         super().__init__(message)
         self.status = status
+        self.fallback_url = ""
 
 
-def lookup(raw_url: str) -> dict[str, Any]:
+def lookup(raw_url: str, *,
+           cached_product: Callable[[str], tuple[dict[str, Any], str] | None] | None = None) -> dict[str, Any]:
     """Resolve an ocs.ca product link into this tracker's fields."""
     handle = handle_from_url(raw_url)
-    return to_item(fetch_product(handle), f"https://ocs.ca/products/{handle}")
+    query = urllib.parse.parse_qs(urllib.parse.urlparse(raw_url.strip()).query)
+    variant = (query.get("variant") or [""])[0]
+    variant = variant if re.fullmatch(r"[0-9]{1,20}", variant) else ""
+    url = f"https://ocs.ca/products/{handle}" + (f"?variant={variant}" if variant else "")
+    try:
+        product = fetch_product(handle)
+    except LinkError as error:
+        if error.status == 429 or error.status >= 500:
+            saved = cached_product(handle) if cached_product else None
+            if saved is not None:
+                row, checked = saved
+                return cached_item(row, url, variant, checked)
+            error.fallback_url = url
+        raise
+    return to_item(product, url, variant)
 
 
 def handle_from_url(raw_url: str) -> str:
     """Pull the product handle out of any shape of ocs.ca link.
 
-    Collection paths, tracking parameters and ?variant= are all fine; the
-    handle is the only part that matters, and it is re-requested from a
-    hardcoded host so nothing user-supplied reaches the network as a URL.
+    The handle is re-requested from a hardcoded host, so no pasted URL is
+    sent to the network as-is.
     """
-    parsed = urllib.parse.urlparse(str(raw_url).strip())
+    try:
+        parsed = urllib.parse.urlparse(str(raw_url).strip())
+    except ValueError as error:
+        raise LinkError("Paste a full https://ocs.ca/... link.") from error
 
     if parsed.scheme not in ("http", "https"):
         raise LinkError("Paste a full https://ocs.ca/... link.")
@@ -112,6 +130,8 @@ def fetch_product(handle: str) -> dict[str, Any]:
     except urllib.error.HTTPError as error:
         if error.code == 404:
             raise LinkError("OCS has no product at that link.", 404) from error
+        if error.code == 429:
+            raise LinkError("OCS is temporarily rate-limiting product lookups.", 429) from error
         raise LinkError(f"OCS answered {error.code}.", 502) from error
     except urllib.error.URLError as error:
         raise LinkError(f"Could not reach ocs.ca: {error.reason}", 502) from error
@@ -129,15 +149,17 @@ def fetch_product(handle: str) -> dict[str, Any]:
     return product
 
 
-def to_item(product: dict[str, Any], source_url: str) -> dict[str, Any]:
+def to_item(product: dict[str, Any], source_url: str, variant_id: str = "") -> dict[str, Any]:
     """Map a Shopify product onto the fields the tracker knows about."""
     tags = group_tags(product.get("tags") or [])
-    variant = pick_variant(product.get("variants") or [])
+    variants = [item for item in (product.get("variants") or []) if isinstance(item, dict)]
+    variant = variant_by_id(variants, variant_id) if variant_id else pick_variant(variants)
 
     category = first(tags, "category")
     subcategory = first(tags, "subcategory")
     thc_min, thc_max = potency_range(tags, "thc")
     cbd_min, cbd_max = potency_range(tags, "cbd")
+    offer = variant if variant_id else variant or product
 
     return {
         "name": clean(product.get("title")),
@@ -152,7 +174,7 @@ def to_item(product: dict[str, Any], source_url: str) -> dict[str, Any]:
         "producer": first(tags, "licensed_producer"),
         "province": first(tags, "growing_province"),
         "amount": clean(variant.get("title")) if variant else "",
-        "sizes": [clean(item.get("title")) for item in product.get("variants") or []],
+        "sizes": [clean(item.get("title")) for item in variants],
         "thc": midpoint(thc_min, thc_max),
         "thcMin": thc_min,
         "thcMax": thc_max,
@@ -161,13 +183,50 @@ def to_item(product: dict[str, Any], source_url: str) -> dict[str, Any]:
         "cbdMax": cbd_max,
         "potencyThc": first(tags, "potency_thc"),
         "terpenes": terpene_list(tags),
-        "price": to_dollars(variant.get("price") if variant else product.get("price")),
+        "price": to_dollars(offer.get("price")),
         "currency": "CAD",
-        "available": bool(variant.get("available")) if variant else bool(product.get("available")),
+        "available": bool(offer.get("available")) if offer else None,
         "sku": clean(first(tags, "sku")).strip("_"),
-        "image": thumbnail(product.get("featured_image")),
+        "image": product_thumbnail(product, variant.get("featured_image")),
         "description": summarize(product.get("description")),
         "url": source_url,
+    }
+
+
+def cached_item(row: dict[str, Any], url: str, variant_id: str, checked: str) -> dict[str, Any]:
+    """The research cache stores prices in dollars and may predate variant IDs."""
+    sizes = row.get("sizes") or []
+    variant = variant_by_id(sizes, variant_id) if variant_id else row
+    category, subcategory = row.get("category", ""), row.get("subcategory", "")
+    thc_min, thc_max = row.get("thcMin"), row.get("thcMax")
+    cbd_min, cbd_max = row.get("cbdMin"), row.get("cbdMax")
+    return {
+        "name": row["title"],
+        "brand": row.get("brand", ""),
+        "type": product_type(category, subcategory),
+        "category": category,
+        "subcategory": subcategory,
+        "extraction": row.get("subsub") or subcategory,
+        "process": row.get("process", ""),
+        "strain": row.get("plant", ""),
+        "genetics": row.get("genetics", ""),
+        "producer": row.get("producer", ""),
+        "province": row.get("province", ""),
+        "thc": midpoint(thc_min, thc_max),
+        "thcMin": thc_min,
+        "thcMax": thc_max,
+        "cbd": midpoint(cbd_min, cbd_max),
+        "cbdMin": cbd_min,
+        "cbdMax": cbd_max,
+        "terpenes": row.get("terpenes", []),
+        "amount": variant.get("size", ""),
+        "sizes": [size["size"] for size in sizes],
+        "price": variant.get("price"),
+        "currency": "CAD",
+        "available": variant.get("available"),
+        "image": row.get("image", ""),
+        "url": url,
+        "lookedUpAt": checked,
     }
 
 
@@ -238,20 +297,42 @@ def pick_variant(variants: list[Any]) -> dict[str, Any]:
     return usable[0]
 
 
+def variant_by_id(variants: list[dict[str, Any]], variant_id: str) -> dict[str, Any]:
+    return next((item for item in variants if str(item.get("id")) == variant_id), {})
+
+
+def product_thumbnail(product: dict[str, Any], variant_image: Any = None) -> str:
+    for image in (variant_image, product.get("featured_image"), *(product.get("images") or [])):
+        if url := thumbnail(image):
+            return url
+    return ""
+
+
 def thumbnail(image: Any) -> str:
-    url = clean(image)
-    if not url:
+    if isinstance(image, dict):
+        image = image.get("src")
+    if not isinstance(image, str) or not image.strip():
         return ""
 
+    url = image.strip()
     if url.startswith("//"):
         url = f"https:{url}"
+    elif url.startswith("/cdn/shop/"):
+        url = f"https://ocs.ca{url}"
 
-    if not url.startswith("https://"):
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return ""
+    if parsed.scheme != "https" or not parsed.hostname:
         return ""
 
     # Shopify resizes on demand; a card thumbnail does not need the full image.
-    separator = "&" if "?" in url else "?"
-    return f"{url}{separator}width=320"
+    if parsed.hostname == "cdn.shopify.com" or parsed.hostname in ALLOWED_HOSTS:
+        query = dict(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True))
+        query["width"] = "320"
+        return parsed._replace(query=urllib.parse.urlencode(query)).geturl()
+    return url
 
 
 def summarize(description: Any) -> str:

@@ -74,6 +74,7 @@ BROWSER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like
 ARCTIC = "https://arctic-shift.photon-reddit.com/api"
 REDDIT = "https://www.reddit.com"
 OCS_CATALOG = "https://ocs.ca/products.json?limit=250&page={page}"
+CATALOG_FILE = "ocs-catalog.json"
 
 CATALOG_MAX_AGE = 12 * 3600
 THREAD_CACHE_AGE = 24 * 3600
@@ -328,12 +329,45 @@ def slug(value: str) -> str:
 
 
 def load_catalog(cache_dir: Path, cancel: threading.Event | None, log: Callable[[str], None]) -> list[dict[str, Any]]:
-    cache = cache_dir / "ocs-catalog.json"
+    cache = cache_dir / CATALOG_FILE
     cached = read_cache(cache, CATALOG_MAX_AGE)
     if cached:
         log(f"OCS catalog from cache ({len(cached)} products, under 12 h old)")
         return cached
 
+    try:
+        rows = fetch_catalog(cancel, log)
+    except SourceError as error:
+        # OCS sits behind Cloudflare, which sometimes answers 429 to every
+        # request for hours. A catalog a few weeks old still names the same
+        # products and prices, so use the last good copy rather than fail.
+        stale = read_cache(cache, float("inf"))
+        if not stale:
+            raise
+        age = (time.time() - cache.stat().st_mtime) / 86400
+        log(f"{error}; using the saved OCS catalog from {age:.0f} day{'s' * (round(age) != 1)} ago ({len(stale)} products)")
+        return stale
+    if rows:
+        write_json(cache, rows)
+    return rows
+
+
+def cached_catalog_product(out_dir: Path, handle: str) -> tuple[dict[str, Any], str] | None:
+    """The exact product and the date this copy of the catalog was fetched."""
+    try:
+        with (out_dir / "cache" / CATALOG_FILE).open(encoding="utf-8") as file:
+            rows = json.load(file)
+            checked = iso_at(os.fstat(file.fileno()).st_mtime)
+    except (OSError, ValueError):
+        return None
+    if isinstance(rows, list):
+        for row in rows:
+            if isinstance(row, dict) and row.get("handle") == handle and row.get("title"):
+                return row, checked
+    return None
+
+
+def fetch_catalog(cancel: threading.Event | None, log: Callable[[str], None]) -> list[dict[str, Any]]:
     products: dict[str, dict[str, Any]] = {}
     for page in range(1, 60):
         batch = fetch_json(OCS_CATALOG.format(page=page), cancel=cancel).get("products") or []
@@ -345,11 +379,7 @@ def load_catalog(cache_dir: Path, cancel: threading.Event | None, log: Callable[
         # Past the end Shopify repeats the last page rather than going empty.
         if len(batch) < 250 or len(products) == before:
             break
-
-    rows = list(products.values())
-    if rows:
-        write_json(cache, rows)
-    return rows
+    return list(products.values())
 
 
 def summarize_product(product: dict[str, Any]) -> dict[str, Any]:
@@ -359,11 +389,6 @@ def summarize_product(product: dict[str, Any]) -> dict[str, Any]:
     variant = ocs.pick_variant(variants)
     thc_min, thc_max = ocs.potency_range(tags, "thc")
     cbd_min, cbd_max = ocs.potency_range(tags, "cbd")
-    image = ""
-    images = product.get("images") or []
-    if images and isinstance(images[0], dict):
-        image = ocs.thumbnail(images[0].get("src"))
-
     row = {
         "handle": product["handle"],
         "title": ocs.clean(product.get("title")),
@@ -384,12 +409,13 @@ def summarize_product(product: dict[str, Any]) -> dict[str, Any]:
         "price": dollars(variant.get("price")) if variant else None,
         "size": ocs.clean(variant.get("title")) if variant else "",
         "sizes": [
-            {"size": ocs.clean(v.get("title")), "price": dollars(v.get("price")), "available": bool(v.get("available"))}
+            {"id": str(v.get("id") or ""), "size": ocs.clean(v.get("title")), "price": dollars(v.get("price")),
+             "available": bool(v.get("available"))}
             for v in variants
         ],
         "online": "online" in (tags.get("availability") or []),
         "available": any(v.get("available") for v in variants),
-        "image": image,
+        "image": ocs.product_thumbnail(product),
         "url": f"https://ocs.ca/products/{product['handle']}",
         "created": str(product.get("published_at") or product.get("created_at") or "")[:10],
     }

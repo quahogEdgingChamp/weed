@@ -227,8 +227,8 @@ function closeAllDialogs() {
   dialogResolver?.(null);
 }
 
-async function promptDialog({ title, label, placeholder = "", confirmLabel = "OK" }) {
-  const input = h("input", { type: "text", placeholder, "data-autofocus": true, maxlength: "60" });
+async function promptDialog({ title, label, placeholder = "", confirmLabel = "OK", maxLength = 60 }) {
+  const input = h("input", { type: "text", placeholder, "data-autofocus": true, maxlength: maxLength });
   const error = h("p", { class: "field-error", role: "alert", hidden: true });
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {

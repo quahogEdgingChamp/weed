@@ -12,6 +12,8 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -48,7 +50,7 @@ class ServerTest(unittest.TestCase):
         connection.close()
         try:
             parsed = json.loads(data) if data else None
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
             parsed = None
         return response.status, parsed, response
 
@@ -65,6 +67,53 @@ class ServerTest(unittest.TestCase):
         with mock.patch.object(serve.hibuddy, "find", return_value=None):
             status, _, response = self.request("GET", "/api/hibuddy?name=G%20Mint&brand=Tribal")
         self.assertEqual((status, response.getheader("Location")), (302, "https://hibuddy.ca/products/search?q=Tribal+G+Mint"))
+
+    def test_lookup_uses_the_catalog_when_ocs_rate_limits(self) -> None:
+        url = "https://ocs.ca/products/example-pre-roll?variant=42"
+        path = "/api/lookup?" + urllib.parse.urlencode({"url": url})
+        error = urllib.error.HTTPError(url, 429, "Too Many Requests", None, None)
+        cache = self.data.parent / "research" / "cache" / serve.research.CATALOG_FILE
+        row = {"handle": "example-pre-roll", "title": "Example Pre-Roll", "price": 30.4, "size": "5x0.5g",
+               "sizes": [{"size": "5x0.5g", "price": 30.4, "available": True},
+                         {"id": "42", "size": "1x1g", "price": 10.65, "available": True}]}
+        with mock.patch.object(serve.ocs.urllib.request, "urlopen", side_effect=error):
+            status, body, _ = self.request("GET", path)
+            self.assertEqual((status, body["fallbackUrl"]), (429, url))
+            serve.research.write_json(cache, [row])
+            status, body, _ = self.request("GET", path)
+            self.assertEqual(status, 200)
+            self.assertTrue(body["cached"])
+            item = body["item"]
+            self.assertEqual(item["lookedUpAt"], serve.research.iso_at(cache.stat().st_mtime))
+            self.assertEqual((item["name"], item["url"], item["amount"], item["price"]),
+                             ("Example Pre-Roll", url, "1x1g", 10.65))
+            del row["sizes"][1]["id"]
+            serve.research.write_json(cache, [row])
+            status, body, _ = self.request("GET", path)
+            self.assertEqual(status, 200)
+            self.assertEqual((body["item"]["amount"], body["item"]["price"]), ("", None))
+
+    def test_live_lookup_uses_the_requested_variant_and_gallery_photo(self) -> None:
+        product = {"title": "Example", "price": 3040,
+                   "variants": [{"id": 1, "title": "5x0.5g", "price": 3040, "available": True},
+                                {"id": 42, "title": "1x1g", "price": 1065, "available": False}],
+                   "images": ["", "//cdn.shopify.com/example.jpg?v=123"]}
+        url = "https://ocs.ca/products/example?variant=42"
+        with mock.patch.object(serve.ocs, "fetch_product", return_value=product) as fetch:
+            status, body, _ = self.request("GET", "/api/lookup?" + urllib.parse.urlencode({"url": url}))
+        fetch.assert_called_once_with("example")
+        self.assertEqual(status, 200)
+        self.assertFalse(body["cached"])
+        item = body["item"]
+        self.assertEqual((item["url"], item["price"], item["available"]), (url, 10.65, False))
+        self.assertEqual(item["image"], "https://cdn.shopify.com/example.jpg?v=123&width=320")
+
+    def test_product_image_uses_the_specific_product_format(self) -> None:
+        match = "/api/product-image?name=Example&brand=Brand&type=flower&subcategory=Pre-Rolls"
+        with mock.patch.object(serve.hibuddy, "product_photo", return_value=("image/png", b"\x89PNG\r\n\x1a\n")) as photo:
+            status, _, response = self.request("GET", match)
+        self.assertEqual((status, response.getheader("Content-Type")), (200, "image/png"))
+        photo.assert_called_once_with("Example", "Brand", "preroll", "")
 
     def test_empty_server_reports_missing_file(self) -> None:
         status, body, _ = self.request("GET", "/api/state")

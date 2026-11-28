@@ -161,6 +161,10 @@ async function addToList(button, id) {
       name: p.ocs?.title || p.name,
       brand: p.brand,
       price: p.ocs?.price ?? null,
+      image: p.ocs?.image,
+      category: p.ocs?.category,
+      subcategory: p.ocs?.subcategory,
+      hibuddyUrl: p.hibuddy?.url,
       note,
     });
   } finally {

@@ -5,6 +5,7 @@ hibuddy's pages are replaced by fixed ones, so nothing goes online.
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 import unittest
@@ -78,6 +79,26 @@ class FindTest(unittest.TestCase):
         self.assertTrue(self.find(hits, "Balanced Wildberry Haze", "Bleuh", "preroll")[0].endswith("7" * 32))
         hibuddy._cache.clear()
         self.assertTrue(self.find(hits, "Balanced Wildberry Haze", "Bleuh", "")[0].endswith("7" * 32))
+
+    def test_photo_matches_pre_rolls_even_when_the_name_only_lists_a_size(self) -> None:
+        hits = [item("UNIT 15", "Purple Octane", "Flower", "a"),
+                item("Another brand", "Purple Octane 0.5g", "Pre-Rolls", "b"),
+                item("UNIT 15", "Purple Octane 0.5g", "Pre-Rolls", "c")]
+        for hit in hits:
+            hit["imageUrl"] = f"https://hibuddy.ca/assets/pics/{hit['id']}.png"
+        with mock.patch.dict(hibuddy._photo_cache, clear=True), mock.patch.object(hibuddy, "search", return_value=hits):
+            self.assertEqual(hibuddy.find_photo("Purple Octane Pre-Roll", "Unit 15", "preroll"), hits[2]["imageUrl"])
+            self.assertIsNone(hibuddy.find_photo("Purple Haze Pre-Roll", "Unit 15", "preroll"))
+
+    def test_photo_uses_the_image_format_from_the_body(self) -> None:
+        url = "https://hibuddy.ca/assets/pics/" + "a" * 32 + ".png"
+        png = b"\x89PNG\r\n\x1a\n"
+        with mock.patch.object(hibuddy._photo_opener, "open", return_value=io.BytesIO(png)):
+            self.assertEqual(hibuddy.read_photo(url), ("image/png", png))
+        with mock.patch.object(hibuddy._photo_opener, "open", return_value=io.BytesIO(b"<html>Unavailable</html>")) as opener:
+            self.assertIsNone(hibuddy.read_photo(url))
+            self.assertIsNone(hibuddy.read_photo("https://example.com/help.jpg"))
+            self.assertEqual(opener.call_count, 1)
 
     def test_live_resin_cart_is_not_the_same_strains_distillate_cart(self) -> None:
         hits = [

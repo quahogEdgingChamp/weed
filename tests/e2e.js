@@ -20,6 +20,7 @@ const WORK = fs.mkdtempSync(path.join(os.tmpdir(), "cloudline-e2e-"));
 const DATA = path.join(WORK, "weed_chart.json");
 const SHOTS = process.env.E2E_SHOTS || path.join(WORK, "shots");
 fs.mkdirSync(SHOTS, { recursive: true });
+const SAMPLE_PHOTO = { contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2" />' };
 
 let failures = 0;
 let passes = 0;
@@ -72,7 +73,7 @@ async function waitFor(predicate, timeout = 8000) {
   return false;
 }
 
-async function newPage(browser, url, { width = 1440, height = 1000, storage = null } = {}) {
+async function newPage(browser, url, { width = 1440, height = 1000, storage = null, setup = null } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, serviceWorkers: "block" });
   if (storage) {
     await context.addInitScript((items) => {
@@ -88,6 +89,7 @@ async function newPage(browser, url, { width = 1440, height = 1000, storage = nu
   page.on("console", (message) => {
     if (message.type() === "error" && !/Failed to load resource/.test(message.text())) page.errors.push(message.text());
   });
+  await setup?.(page);
   await page.goto(url);
   await page.waitForSelector("#sync-label");
   return page;
@@ -297,6 +299,36 @@ function plantResearchQueue() {
     check(await page.isVisible("text=Your list is empty"), "saving takes it off the list");
     await synced(page);
     check(readData().products.some((entry) => entry.name === "Pink Kush" && entry.notes.includes("Friend's pick")), "the shopping note carried into the entry");
+
+    const ocsLink = "https://ocs.ca/products/example-pre-roll?variant=42";
+    const newLink = "https://ocs.ca/products/not-in-catalog?variant=50";
+    const oldPhoto = "https://cdn.shopify.com/retired-photo.jpg";
+    await page.route(oldPhoto, (route) => route.fulfill({ status: 404 }));
+    await page.route("**/api/product-image?*", (route) => route.fulfill(SAMPLE_PHOTO));
+    await page.route("**/api/lookup?*", (route) => {
+      const pasted = new URL(route.request().url()).searchParams.get("url");
+      if (pasted === ocsLink) {
+        return route.fulfill({ json: { cached: true, item: {
+          name: "Example Pre-Roll", brand: "Example", subcategory: "Pre-Rolls", url: ocsLink, image: oldPhoto,
+        } } });
+      }
+      return route.fulfill({ status: 429, json: { error: "OCS is temporarily rate-limiting product lookups.", fallbackUrl: newLink } });
+    });
+    await page.fill("#link-input", ocsLink);
+    await page.click("#link-submit");
+    await page.waitForSelector(".wish:has-text('Example Pre-Roll')");
+    check((await page.textContent("#link-status-text")).includes("saved OCS catalog"), "a cached OCS lookup adds the product and says where it came from");
+    await page.locator(".wish-thumb").scrollIntoViewIfNeeded();
+    check(await waitFor(() => page.$eval("img.wish-thumb", (img) => img.naturalWidth === 2)), "a saved shopping thumbnail recovers after the OCS photo 404s");
+    await page.fill("#link-input", newLink);
+    await page.click("#link-submit");
+    await page.locator("#dialog").getByLabel("Product name", { exact: true }).fill("New listing");
+    await page.getByRole("button", { name: "Save link" }).click();
+    const savedLink = page.locator(".wish", { hasText: "New listing" });
+    check(await savedLink.locator("a[href^='https://ocs.ca/']").getAttribute("href") === newLink, "a rate-limited uncached link can be saved with its variant");
+    await page.getByRole("button", { name: "Remove New listing" }).click();
+    await page.getByRole("button", { name: "Remove Example Pre-Roll" }).click();
+    await synced(page);
 
     step("Compare and bulk edit");
     await page.click(".tab[data-view=collection]");
@@ -552,10 +584,13 @@ function plantResearchQueue() {
     await phone.context().close();
 
     step("Research guide");
-    const gp = await newPage(browser, `${url}?view=research&report=${encodeURIComponent(guide)}`);
+    const setupGuidePhotos = (page) => page.route(`**/api/product-image?hibuddy=${"e".repeat(32)}`, (route) => route.fulfill(SAMPLE_PHOTO));
+    const gp = await newPage(browser, `${url}?view=research&report=${encodeURIComponent(guide)}`, { setup: setupGuidePhotos });
     await gp.waitForSelector("#rs-rankings");
     check(await gp.isVisible(".rs-toc"), "the guide shows its section menu");
     check((await gp.$$(".rs-card")).length === 1, "the guide shows its product card");
+    await gp.locator(".rs-thumb").scrollIntoViewIfNeeded();
+    check(await waitFor(() => gp.$eval("img.rs-thumb", (img) => img.naturalWidth === 2)), "a saved research guide can use its matching store photo");
     check(await gp.isVisible(".rs-card .rs-store-range >> text=$41.50–$52.00"), "the card shows the store price range beside Store prices");
     check((await gp.getAttribute(".rs-card .rs-store a", "href")) === `https://hibuddy.ca/product/${"e".repeat(32)}`,
       "Store prices goes straight to the product's hibuddy page");
@@ -606,7 +641,7 @@ function plantResearchQueue() {
     check(await waitFor(() => gp.isVisible(`[data-open="${guide}"]`)), "Back lists it under Saved guides");
     check(gp.errors.length === 0, `guide no script errors (${gp.errors.join(" | ")})`);
     await gp.context().close();
-    const gphone = await newPage(browser, `${url}?view=research&report=${encodeURIComponent(guide)}`, { width: 390, height: 844 });
+    const gphone = await newPage(browser, `${url}?view=research&report=${encodeURIComponent(guide)}`, { width: 390, height: 844, setup: setupGuidePhotos });
     await gphone.waitForSelector(".rs-card .rs-store-range");
     check(await noHorizontalScroll(gphone), "390px guide: no sideways scrolling");
     await gphone.context().close();

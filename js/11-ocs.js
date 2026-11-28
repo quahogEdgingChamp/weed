@@ -16,9 +16,11 @@ async function fetchLookup(url) {
 
   const payload = await response.json().catch(() => ({}));
   if (!response.ok || !payload.item) {
-    throw new Error(payload.error || `Lookup failed (${response.status}).`);
+    const error = new Error(payload.error || `Lookup failed (${response.status}).`);
+    error.fallbackUrl = Core.safeUrl(payload.fallbackUrl, { httpsOnly: true });
+    throw error;
   }
-  return payload.item;
+  return payload;
 }
 
 function setBusy(button, busy, label) {
@@ -98,15 +100,25 @@ async function lookupForShopping(url, { skipDuplicateCheck = false } = {}) {
   setLinkStatus("Asking ocs.ca for the product…");
 
   try {
-    const item = await fetchLookup(url);
+    let item;
+    let cached = false;
+    try {
+      ({ item, cached } = await fetchLookup(url));
+    } catch (error) {
+      setLinkStatus(error.message, "error", { retry: sync.available });
+      if (!error.fallbackUrl) return;
+      const name = await promptDialog({
+        title: "OCS is unavailable. Save the link?", label: "Product name", confirmLabel: "Save link", maxLength: 200,
+      });
+      if (!name) return;
+      item = { name, url: error.fallbackUrl };
+    }
     const { value } = normalizeWishItem({ ...item, id: uuid(), addedAt: new Date().toISOString(), priority: "normal" });
     commit((data) => {
       data.wishlist = [value, ...data.wishlist];
     });
     elements.linkInput.value = "";
-    setLinkStatus(`Added ${value.name}.`, "ok");
-  } catch (error) {
-    setLinkStatus(error.message, "error", { retry: sync.available });
+    setLinkStatus(cached ? `Added ${value.name} from the saved OCS catalog.` : `Added ${value.name}.`, "ok");
   } finally {
     setBusy(elements.linkSubmit, false, "Look up");
   }
@@ -116,7 +128,8 @@ async function lookupForShopping(url, { skipDuplicateCheck = false } = {}) {
    research card and a pasted link end up as the same kind of item. */
 /* Returns { status: "added" | "exists" | "failed", id } so the Research
    deck can undo an add with removeResearchPick. */
-async function addResearchPick({ url = "", name = "", brand = "", price = null, note = "", priority = "normal", quiet = false }) {
+async function addResearchPick({ url = "", name = "", brand = "", price = null, image = "", category = "", subcategory = "",
+  hibuddyUrl, note = "", priority = "normal", quiet = false }) {
   const { wish } = findByLink(url);
   if (wish) {
     if (!quiet) {
@@ -127,10 +140,11 @@ async function addResearchPick({ url = "", name = "", brand = "", price = null, 
     return { status: "exists", id: wish.id };
   }
 
-  let item = { name, brand, price, url };
+  let item = { name, brand, price, url, image, category, subcategory };
   if (url && sync.available) {
     try {
-      item = await fetchLookup(url);
+      const { item: lookup } = await fetchLookup(url);
+      item = { ...lookup, image: lookup.image || image };
     } catch (error) {
       /* OCS didn't answer: the research facts are good enough to start with. */
     }
@@ -138,6 +152,7 @@ async function addResearchPick({ url = "", name = "", brand = "", price = null, 
 
   const { value } = normalizeWishItem({
     ...item,
+    ...(hibuddyUrl ? { hibuddyUrl } : {}),
     id: uuid(),
     addedAt: new Date().toISOString(),
     priority: ["high", "normal", "low"].includes(priority) ? priority : "normal",
