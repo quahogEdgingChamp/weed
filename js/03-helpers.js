@@ -220,8 +220,8 @@ function applyPrivacy() {
   elements.privacyIndicator.hidden = !prefs.privacy;
   elements.privacyButton.setAttribute("aria-pressed", String(prefs.privacy));
   elements.privacyButton.title = prefs.privacy
-    ? "Privacy mode is on: prices and notes are hidden"
-    : "Privacy mode: hide prices and notes";
+    ? "Privacy mode is on: solo sessions are hidden"
+    : "Privacy mode: hide solo sessions";
   elements.privacyButton.querySelector("use").setAttribute("href", prefs.privacy ? "#i-eye-off" : "#i-eye");
   applyTitle();
 }

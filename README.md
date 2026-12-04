@@ -177,7 +177,7 @@ dependencies.
 **Everywhere**
 
 - Light (cream) and dark (midnight green) themes, following the OS or picked in the menu; a deep-green header and page heroes with a leaf mark, lime and purple accents, colour-coded product types
-- Privacy mode hides prices and notes for screen sharing
+- Privacy mode hides solo-session info for screen sharing; prices and notes stay visible
 - Discretion (Menu): a plain "Notes" tab title and icon; blank the page when
   you switch away, so the phone's app switcher shows nothing; and a panic
   cover: `` ` `` or a three-finger tap covers everything with a plain page,

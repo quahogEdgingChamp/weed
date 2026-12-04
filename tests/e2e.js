@@ -381,7 +381,7 @@ function plantResearchQueue() {
     await page.click(".tab[data-view=collection]");
     await page.click("#privacy-button");
     const priceColor = await page.$eval("#stat-spend", (element) => getComputedStyle(element).color);
-    check(priceColor === "rgba(0, 0, 0, 0)", "spend is masked");
+    check(priceColor !== "rgba(0, 0, 0, 0)", "spend stays visible");
     check(await page.isVisible("#privacy-indicator"), "privacy is clearly indicated");
     await page.click("#privacy-button");
 

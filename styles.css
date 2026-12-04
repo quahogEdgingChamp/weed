@@ -275,21 +275,8 @@ kbd {
 }
 
 /* ── Privacy mode ──────────────────────────────────────────────────────────
-   Concealment for screen sharing, not security: the values are still in the
-   page. Short values are masked in place; whole panels are blurred. */
-
-.privacy :is(span, strong, p, td, dd).private {
-  color: transparent !important;
-  background: var(--surface-3);
-  border-radius: 4px;
-  user-select: none;
-}
-
-.privacy :is(div).private {
-  filter: blur(8px);
-  user-select: none;
-  pointer-events: none;
-}
+   Hides solo-session info only (see .privacy .rs-solo); prices and notes stay
+   visible. Concealment for screen sharing, not security. */
 
 .privacy-pill {
   padding: 0.2rem 0.55rem;
