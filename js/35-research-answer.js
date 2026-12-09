@@ -37,6 +37,7 @@ function quoteBlocks(r, quotes) {
 
 function drawAnswer() {
   const r = ui.report;
+  if (r.evidence) return drawEvidenceAnswer(r);
   const g = r.guide || {};
   const s = r.stats || {};
   const findings = [...(g.findings || [])].sort(
@@ -60,20 +61,12 @@ function drawAnswer() {
     <article class="rs-report rs-answer" aria-labelledby="research-heading">
       <div class="rs-report-top">
         <button class="btn btn-ghost btn-small rs-back" type="button" data-home>← All research</button>
-        <div class="rs-report-actions">
-          ${archiveThisButton()}
-          ${READ_ONLY ? "" : `<button class="btn btn-secondary btn-small" type="button" data-act="rerun">
-            <svg class="icon" aria-hidden="true"><use href="#i-refresh" /></svg> Ask again
-          </button>
-          <button class="btn btn-ghost btn-small" type="button" data-delete="${esc(ui.reportName)}">
-            <svg class="icon" aria-hidden="true"><use href="#i-trash" /></svg><span class="sr-only">Delete this answer</span>
-          </button>`}
-        </div>
+        ${answerActions()}
       </div>
 
       <header class="rs-hero">
         <p class="rs-eyebrow">Question · ${esc(r.depth)} · ${esc(when(r.createdAt))}</p>
-        <p class="rs-asked-big">“${esc(r.question)}”</p>
+        ${originalQuestion(r)}
         <h1 id="research-heading">${esc(g.headline || r.topic?.label)}</h1>
         ${g.short_answer ? `<p class="rs-lede">${esc(g.short_answer)}</p>` : ""}
         <p class="rs-confidence" data-level="${esc(g.confidence || "weak")}"><strong>${esc(confLabel)}.</strong>
@@ -122,6 +115,125 @@ function drawAnswer() {
 
   refreshOwnership();
   spySection();
+}
+
+function answerActions() {
+  return `<div class="rs-report-actions">
+    ${archiveThisButton()}
+    ${READ_ONLY ? "" : `<button class="btn btn-secondary btn-small" type="button" data-act="rerun">
+      <svg class="icon" aria-hidden="true"><use href="#i-refresh" /></svg> Ask again
+    </button>
+    <button class="btn btn-ghost btn-small" type="button" data-delete="${esc(ui.reportName)}">
+      <svg class="icon" aria-hidden="true"><use href="#i-trash" /></svg><span class="sr-only">Delete this answer</span>
+    </button>`}
+  </div>`;
+}
+
+function originalQuestion(r) {
+  const text = `<p class="rs-asked-big">${esc(r.question)}</p>`;
+  return (r.question || "").length > 240
+    ? `<details class="rs-original-question"><summary>Original question</summary>${text}</details>` : text;
+}
+
+function evidenceLink(url, label, title = "") {
+  return /^https:\/\//i.test(url || "")
+    ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="${esc(title)}">${esc(label)}</a>`
+    : esc(label);
+}
+
+function drawEvidenceAnswer(r) {
+  const g = r.guide || {};
+  const sources = new Map((r.evidence.sources || []).map((source) => [source.id, source]));
+  const citations = (ids) => (ids || []).filter((id) => sources.has(id))
+    .map((id) => evidenceLink(sources.get(id).url, id, sources.get(id).title)).join(" ");
+  const cited = (item) => `${esc(item?.text)} <span class="rs-citations">${citations(item?.sources)}</span>`;
+  const sections = (g.sections || []).map((item, index) => [
+    `finding-${index + 1}`, item.title, "",
+    (item.paragraphs || []).map((p) => `<p>${cited(p)}</p>`).join(""),
+  ]);
+  for (const [index, table] of (g.comparisons || []).entries()) {
+    const rows = (table.rows || []).map((row) => [...row.cells.map(esc), citations(row.sources)]);
+    sections.push([`comparison-${index + 1}`, table.title, "",
+      evidenceTable([...table.columns, "Sources"], rows, table.title)]);
+  }
+  const listings = r.evidence.products;
+  if (listings) {
+    for (const [kind, title] of [["flower", "Dried flower on OCS"], ["prerolls", "Non-infused pre-rolls on OCS"]]) {
+      const group = listings.groups?.[kind];
+      if (group) sections.push(ocsAnswerSection(kind, title, group, listings));
+    }
+  }
+  for (const [key, title] of [
+    ["checklist", "Cannabis quality and safety checklist"], ["recommendations", "Harm reduction"],
+    ["medical", "Medical considerations"],
+  ]) {
+    if (g[key]?.length) sections.push([key, title, "",
+      `<ul class="rs-caveats">${g[key].map((item) => `<li>${cited(item)}</li>`).join("")}</ul>`]);
+  }
+  if (g.gaps?.length) sections.push(["gaps", "Evidence gaps", "",
+    `<ul class="rs-caveats">${g.gaps.map((gap) => `<li>${esc(gap)}</li>`).join("")}</ul>`]);
+
+  const unavailable = r.evidence.unavailable || [];
+  sections.push(["sources", "References",
+    `Journal abstracts and official excerpts retrieved ${when(r.evidence.retrievedAt)}. ${writtenBy(r.writer?.by, r.writer?.model, r.writer?.effort)}.`,
+    `<ul class="rs-caveats">${[...sources.values()].map((source) => `<li><strong>${esc(source.id)}</strong>
+      ${evidenceLink(source.url, source.title)} <span class="rs-hint">${esc(source.kind)}${source.year ? ` · ${esc(source.year)}` : ""}</span></li>`).join("")}</ul>
+      ${unavailable.length ? `<details class="rs-sources"><summary>Unavailable searches and pages (${num(unavailable.length)})</summary>
+        <ul>${unavailable.map((issue) => `<li>${esc(issue)}</li>`).join("")}</ul></details>` : ""}`]);
+  if (g.conclusion?.text) sections.push(["conclusion", "Conclusion", "", `<p>${cited(g.conclusion)}</p>`]);
+
+  researchRoot.innerHTML = `
+    <article class="rs-report rs-answer rs-evidence-answer" aria-labelledby="research-heading">
+      <div class="rs-report-top">
+        <button class="btn btn-ghost btn-small rs-back" type="button" data-home>← All research</button>
+        ${answerActions()}
+      </div>
+      <header class="rs-hero">
+        <p class="rs-eyebrow">Question · ${num(sources.size)} published sources · ${esc(when(r.createdAt))}</p>
+        <h1 id="research-heading">${esc(g.headline || r.topic?.label)}</h1>
+        <p class="rs-lede">${cited(g.summary)}</p>
+        ${originalQuestion(r)}
+      </header>
+      <nav class="rs-toc" aria-label="Answer sections">
+        ${sections.map(([id, title]) => `<button type="button" data-jump="rs-${id}">${esc(title)}</button>`).join("")}
+      </nav>
+      ${sections.map(([id, title, note, body]) => section(id, esc(title), esc(note), body)).join("")}
+    </article>`;
+  spySection();
+}
+
+function evidenceTable(columns, rows, title) {
+  return `<div class="rs-table-wrap rs-evidence-table" tabindex="0" role="region" aria-label="${esc(title)}">
+    <table class="rs-table">
+      <thead><tr>${columns.map((column) => `<th scope="col">${esc(column)}</th>`).join("")}</tr></thead>
+      <tbody>${rows.map(([label, ...cells]) => `<tr><th scope="row">${label}</th>${cells.map((cell) => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody>
+    </table>
+  </div>`;
+}
+
+function ocsAnswerSection(kind, title, group, listings) {
+  const criteria = listings.criteria || {};
+  const note = `Checked on OCS ${when(listings.checkedAt)} at ${clock(listings.checkedAt)}. Listed THC filter ${criteria.minThc}–${criteria.maxThc}%${criteria.thcDominant ? ", THC-dominant" : ""}. Stock, price and lot labels can change.`;
+  const errors = group.errors?.length
+    ? `<p class="rs-hint">Some OCS listings could not be checked. ${esc(group.errors.join(" "))}</p>` : "";
+  if (!group.options?.length) return [`ocs-${kind}`, title, note,
+    `<p>No in-stock listings were verified for this format and filter.</p>${errors}`];
+  const columns = ["Product", "Brand / Producer", "Total THC", "Total CBD", "Listed terpenes", "Format / Pack", "Price CAD",
+    "Potential advantages", "Potential disadvantages", "Cognition evidence", "Official listing"];
+  const range = (min, max) => {
+    if (min == null && max == null) return "Unlisted";
+    return min == null || max == null || min === max ? `${min ?? max}%` : `${min}–${max}%`;
+  };
+  const rows = group.options.map((p) => [
+    esc(p.title), esc([p.brand, p.producer].filter(Boolean).join(" / ")), esc(range(p.thcMin, p.thcMax)), esc(range(p.cbdMin, p.cbdMax)),
+    esc(p.terpenes?.join(", ") || "Unlisted"), esc([p.subsub || p.subcategory, p.size].filter(Boolean).join(" · ")),
+    esc(p.priceMin != null && p.priceMax > p.priceMin ? `${money(p.priceMin)}–${money(p.priceMax)}` : money(p.price)),
+    kind === "flower" ? "You can prepare a portion from the pack." : "Pre-portioned roll.",
+    p.thcMax > p.thcMin ? `Listed THC spans ${Number((p.thcMax - p.thcMin).toFixed(1))} percentage points. Check the lot label.` : "Check the lot label for actual potency.",
+    "Listing data only", evidenceLink(p.url, "OCS product page", p.title),
+  ]);
+  return [`ocs-${kind}`, title, note, evidenceTable(columns, rows, title) +
+    '<p class="rs-hint">The listings describe product composition. The comparison has no product-specific cognition data or verified lot test results.</p>' + errors];
 }
 
 function findingCard(r, f) {
@@ -205,13 +317,14 @@ function answerMethod(r) {
   );
 }
 
-/* "Ask next": back to the launcher with the question filled in. */
+/* Open the launcher with the question filled in. */
 function askAbout(question) {
   ui.mode = "question";
   ui.question = question;
   ui.startError = "";
   saveResearchPrefs();
-  goResearch(null);
+  if (reportParam()) goResearch(null);
+  else renderLaunch();
   window.requestAnimationFrame(() => {
     qs("#rs-launch")?.scrollIntoView({ behavior: "smooth", block: "start" });
     qs("#rs-question")?.focus();

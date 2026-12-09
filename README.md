@@ -60,29 +60,34 @@ dependencies.
 **Research**
 
 - Pick a type (live resin / rosin carts, rosin, live resin concentrates,
-  flower, pre-rolls, disposables, hash, edibles) or type your own search, and
-  a depth:
+  flower, pre-rolls, disposables, hash, edibles), or use **Custom product
+  search** with short keywords. A product search with zero matching Reddit
+  threads stops before calling the writer. **Ask as a question** copies the
+  search into the question form. Then choose a depth:
   - **Quick**: 120 days, the model reads the ~30 most relevant threads in one pass
   - **Standard**: a year, ~90 threads in one pass
   - **Deep**: a year, every relevant thread (up to 400) and every comment,
     plus a search for comments naming the category's brands in other threads;
     the model reads it all in parts, takes notes on each, then writes the
     guide from the notes
-- **Ask a question** instead, on any theme at all ("how do live resin carts
-  affect studying?", "is a dry herb vape worth it?", "what helps with
-  cotton mouth?"). The writer plans first: which subreddits people discuss it
-  in, short keyword searches, and what a full answer covers. The server then
-  searches each subreddit (the archive's full-text search, else Reddit's own
-  search) and always reads its newest posts, keeps the threads matching the
-  searches, reads their comments and hands them to the writer. The answer:
-  a short answer with how strong the evidence is, what people report (most
-  common first, with how many said it and verified quotes), what it depends
-  on, disagreements, risks people raise, tips, products named (linked to OCS
-  when they are cannabis products), what the evidence can't tell, and
-  questions to ask next. Quick: 4 subreddits, 2 years, ~30 threads;
-  standard: 6, 3 years, ~80; deep: 8, 5 years, ~200 threads read in parts
-  plus a comment search. A question needs a writer (no counts-only), and
-  pauses, queues and continues like any other run
+- **Ask a question** accepts a short question or a multiline brief of up to
+  12,000 characters. The writer plans searches around the full brief.
+  - For scientific and health questions, the server retrieves journal
+    abstracts via Europe PMC. For Canadian cannabis questions, it also fetches
+    relevant Health Canada, federal regulations and Ontario sources. The
+    report links findings and comparison rows to those sources and shows
+    evidence gaps and failed lookups.
+  - Ask for current Ontario product options to include tables for dried flower,
+    non-infused pre-rolls, or both. Listings come from live OCS search with
+    reported potency, prices in CAD and product links. The report shows the
+    search criteria and time checked. Listings describe the products available
+    for comparison. Scientific studies support claims about cognitive effects.
+  - Experience questions use Reddit. The writer chooses communities and search
+    terms, then answers from the matching threads and quotes verified by the server.
+    Quick reads about 30 threads, Standard about 80, and Deep about 200 plus a
+    comment search. For published sources, higher depths include more abstracts.
+  A question needs a writer and can queue or resume. Finished answers stay on
+  the server. The selected writer receives the brief and supporting material.
 - Pick who writes it: **Claude** (the `claude` CLI, your Claude Code plan),
   **Codex** (the `codex` CLI, your ChatGPT plan), **Grok** (the `grok` CLI,
   Grok Build, your SuperGrok / X Premium+ plan), or tick **Counts only** for
@@ -365,7 +370,7 @@ usage; so is saving the collection.
 GitHub Pages serves this repo at https://quahogedgingchamp.github.io/weed/.
 There is no `serve.py` there, so the collection starts empty and lives only
 in that visitor's browser, and the Research tab reads a snapshot instead of
-`/api/research`: `python3 publish_research.py` copies every guide in
+`/api/research`. `python3 publish_research.py` copies the product guides in
 `research/reports/` into `published/research/` (plus an `index.json` shaped
 like the overview). On a `*.github.io` host the tab is read-only: no
 launcher, no archive, delete or run-again buttons. After a new guide, run the
@@ -422,6 +427,7 @@ declared twice. A new script needs a line in both.
 | `hibuddy.py` | Finds a product's hibuddy.ca page for the price links, and reads its store prices |
 | `research.py` | Reddit + OCS research runs, the guide writer, the run queue |
 | `ask.py` | Free questions: the plan, the searches, the answer's prompts and file |
+| `evidence.py` | Journal and official sources, live OCS listings, and cited answers |
 | `start.py` | A guide's How to start section: its evidence, prompt and schema, written after the guide |
 | `llm.py` | Claude / Codex / Grok CLI calls with a JSON schema, and their model lists |
 | `serve.py` | Static files, `/api/state`, `/api/snapshots`, `/api/lookup`, `/api/hibuddy`, `/api/research…` |

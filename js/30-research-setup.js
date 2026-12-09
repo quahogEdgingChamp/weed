@@ -37,6 +37,7 @@ const STAGE_LABELS = {
   reddit: "Scan Reddit",
   plan: "Plan",
   search: "Search Reddit",
+  sources: "Find sources",
   threads: "Read threads",
   parse: "Parse",
   write: "Write",
@@ -104,7 +105,7 @@ function loadResearchPrefs() {
       if (WRITERS.includes(saved.lastWriter)) ui.lastWriter = saved.lastWriter;
       if (typeof saved.topic === "string" && saved.topic) ui.topic = saved.topic;
       if (typeof saved.query === "string") ui.query = saved.query.slice(0, 120);
-      if (typeof saved.question === "string") ui.question = saved.question.slice(0, 300);
+      if (typeof saved.question === "string") ui.question = saved.question;
       if (["quick", "standard", "deep"].includes(saved.depth)) ui.depth = saved.depth;
       if (typeof saved.listSort === "string") ui.listSort = saved.listSort;
       if (typeof saved.lightReading === "boolean") ui.lightReading = saved.lightReading;

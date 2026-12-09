@@ -81,6 +81,8 @@ async function onClick(event) {
       return startRun();
     case "start-now":
       return startRun({ now: true });
+    case "ask-search":
+      return askAbout(t.dataset.query || ui.query.trim() || ui.question);
     case "deck":
       return openDeck();
     case "archive-this":
@@ -198,6 +200,7 @@ function onInput(event) {
   if (event.type === "change" && ["rs-q", "rs-bq", "rs-query", "rs-question", "rs-model-custom"].includes(t.id)) return undefined;
   if (t.id === "rs-question" || t.id === "rs-query") {
     ui[t.id === "rs-question" ? "question" : "query"] = t.value;
+    if (t.id === "rs-question") qs("#rs-question-length").textContent = questionLength();
     ui.startError = "";
     saveResearchPrefs();
     return drawStartFoot();
@@ -280,8 +283,7 @@ function onKey(event) {
     jumpTo(t.dataset.jump);
   }
   if (event.key === "Enter" && t.id === "rs-query") startRun();
-  /* Enter asks; Shift+Enter is a new line. */
-  if (event.key === "Enter" && !event.shiftKey && t.id === "rs-question") {
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing && t.id === "rs-question") {
     event.preventDefault();
     startRun();
   }

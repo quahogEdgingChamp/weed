@@ -10,7 +10,7 @@ instead of /api/research (see READ_ONLY in js/30-research-setup.js):
                                            returns, one per saved guide
 
 research/ itself stays out of git: its caches and checkpoints are working
-files. Only the finished reports are published. Run this after a new guide
+files. The export includes finished product guides. Run this after a new guide
 is written, then commit published/ and push:
 
     python3 publish_research.py
@@ -32,7 +32,8 @@ def write(path: Path, payload: object) -> None:
 
 
 def main() -> None:
-    reports = research.list_reports(SOURCE)
+    # Questions may contain personal details in both the prompt and the answer.
+    reports = [row for row in research.list_reports(SOURCE) if row["kind"] != "question"]
     if TARGET.exists():
         shutil.rmtree(TARGET)
     (TARGET / "reports").mkdir(parents=True)

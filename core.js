@@ -1237,10 +1237,15 @@
     return { choice: c, chosen: chosen || null, fallback: fallback || null, efforts, dropped };
   }
 
+  const RESEARCH_QUESTION_MAX = 12_000;
+  const researchQuestionLength = (question) => Array.from(String(question || "").trim()).length;
+
   /* Why "Start research" can't go yet, or "" when it can. */
   function researchStartProblem({ mode, topic, query, question, provider }) {
     if (mode === "question") {
-      if (String(question || "").trim().split(/\s+/).filter(Boolean).length < 3) return "Type your question first: a few words at least.";
+      const length = researchQuestionLength(question);
+      if (length > RESEARCH_QUESTION_MAX) return `Shorten your question to ${RESEARCH_QUESTION_MAX.toLocaleString()} characters.`;
+      if (length < 8 || String(question || "").trim().split(/\s+/).length < 3) return "Type your question first: a few words at least.";
       if (!provider || provider === "none") return "A question needs a writer: pick Claude, Codex or Grok.";
       return "";
     }
@@ -1431,6 +1436,8 @@
     awaitingRating,
     foldLog,
     settleModelChoice,
+    RESEARCH_QUESTION_MAX,
+    researchQuestionLength,
     researchStartProblem,
     lightReadingApplies,
     reportWriter,

@@ -1,8 +1,9 @@
-"""Free questions: ask anything, get an answer from what people say on Reddit.
+"""Free questions: plan a published-source search or look for experiences on Reddit.
 
 A question can be about any theme ("how do live resin carts affect
 studying?", "does a grinder card beat a grinder?", "is it worth learning
-Rust in 2026?"). Nothing is fixed in advance, so the model plans first:
+Rust in 2026?"). The writer plans the sources first. Evidence questions use
+evidence.py. Experience questions follow these steps:
 
 1. plan     the writer picks the subreddits where people talk about this
             first-hand, short keyword searches, and what a good answer covers
@@ -29,16 +30,17 @@ import re
 import threading
 import time
 import urllib.parse
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+import evidence
 import llm
 import research
 from research import STR, STRS, SourceError, obj
 
-STAGES = ("plan", "search", "threads", "parse", "write")
-QUESTION_MAX = 300
+QUESTION_MAX = 12_000
 
 # Per depth: how far back, how wide the plan may go, how deep the scan of
 # each subreddit reaches (pages of 100 newest posts), how many threads are
@@ -63,24 +65,47 @@ PLAN_SCHEMA = obj({
     "searches": STRS,
     "aspects": STRS,
     "cannabis_products": {"type": "boolean"},
+    "literature_searches": STRS,
+    "official_sources": {"type": "array", "items": {"type": "string", "enum": list(evidence.OFFICIAL)}},
+    "ocs_products": evidence.PRODUCT_SEARCH_SCHEMA,
 })
 
-PLAN_SYSTEM = """You plan research on Reddit. Given a question, you decide where on Reddit people discuss it \
-first-hand and what to search for. The question can be about anything at all. You only plan; you don't answer."""
+PLAN_SYSTEM = """You plan research. Choose published sources for factual questions about science, health, safety or Canadian \
+cannabis regulations, and whenever the asker asks for studies, lab evidence or official guidance. Use Reddit for \
+questions about people's experiences, preferences or product feedback. If a brief asks for both, prioritize the \
+published evidence. Read the whole brief and plan the source searches; do not answer."""
 
-PLAN_PROMPT = """Plan a Reddit search that will answer this question well:
+PLAN_PROMPT = """Plan source searches for the following question:
 
-"{question}"
+## Original question
+{question}
 
+## Search plan
 Return JSON matching the schema:
 - title: a short name for this question, at most 60 characters, like a headline ("Live resin carts and studying").
 - restated: the question restated precisely in one sentence, keeping every condition the asker gave.
-- subreddits: {subs} existing subreddits, most useful first, where people talk about this from their own experience. \
+- literature_searches: for scientific or health questions or requests for studies, up to {literature} distinct search \
+queries for Europe PMC. Give distinct objectives their own queries, including research on other cannabinoids, labels \
+or product testing when requested. Keep each query under 400 characters and use terms common in titles and abstracts. \
+Use uppercase AND/OR, parentheses, quotes for exact phrases, and TITLE_ABS: to focus key terms. Search for population-level evidence; \
+leave out names, symptoms specific to the asker, exact personal dosages and any other identifying details. A search \
+should contain the key substance or population AND the relevant outcome. Put the most important searches first. \
+Use an empty list for experience-only or purely regulatory questions.
+- official_sources: include "health" for Health Canada guidance on cannabis effects and risk reduction when relevant; \
+include "products" for Canadian cannabis product standards, labelling, testing, composition or retail rules. \
+Use an empty list when neither applies.
+- ocs_products: when the question asks for current Ontario cannabis products, include every requested format from \
+the schema ("flower" for dried flower, "prerolls" for non-infused pre-rolls). Select min_thc and max_thc percentages \
+to match the shopping criteria, or 0 and 100 if there is no potency preference. If the asker requests a middle \
+ground below about 30–35% and above low-potency flower without an exact range, use 15 to 25 as a listing filter. Set \
+thc_dominant true when the asker wants THC-dominant products. If the question asks for no current product options, \
+return empty formats.
+- subreddits: for experience questions only, {subs} existing subreddits, most useful first, where people talk firsthand. \
 Mix one or two big general communities with niche ones. Give the exact name without "r/", and a few words on why.
-- searches: {searches} short keyword searches, 1–3 words each, the way people would word a post title or comment \
+- searches: for Reddit only, {searches} short keyword searches, 1–3 words each, what someone would put in a title or comment \
 about it. A post must contain every word of a search, so keep them short. Use synonyms and slang \
 ("studying", "study high", "homework stoned", "focus sativa"). Plain words only: no quotes, operators or subreddit names.
-- aspects: 3–6 sub-questions a complete answer should cover.
+- aspects: the objectives a complete answer should cover.
 - cannabis_products: true only if the answer is likely to name specific cannabis products or brands someone \
 could buy at the Ontario Cannabis Store.
 """
@@ -89,8 +114,13 @@ SUB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_]{1,20}")
 
 
 def clean_plan(data: dict[str, Any], question: str, settings: dict[str, Any]) -> dict[str, Any]:
-    """The model's plan, checked: real-looking subreddit names, short plain
-    searches, nothing duplicated. A plan with nowhere to look is a failure."""
+    """Validate the search plan and remove duplicate terms."""
+    literature = list(dict.fromkeys(query.strip() for query in data.get("literature_searches") or []
+                                    if isinstance(query, str) and 0 < len(query.strip()) <= 400))
+    official = list(dict.fromkeys(group for group in data.get("official_sources") or [] if group in evidence.OFFICIAL))
+    product_search = evidence.clean_product_search(data.get("ocs_products") or {})
+    if product_search and "products" not in official:
+        official.append("products")
     subs: list[dict[str, str]] = []
     seen: set[str] = set()
     for row in data.get("subreddits") or []:
@@ -106,15 +136,18 @@ def clean_plan(data: dict[str, Any], question: str, settings: dict[str, Any]) ->
         text = " ".join(words)
         if words and len(text) <= 60 and text not in searches:
             searches.append(text)
-    if not subs or not searches:
-        raise llm.ModelError("the plan named no subreddits or no searches")
+    if not (literature or official or (subs and searches)):
+        raise llm.ModelError("the plan did not include a usable source search")
     return {
         "title": research.clean_text(data.get("title"), 70) or question[:70],
         "restated": research.clean_text(data.get("restated"), 400),
         "subreddits": subs[: settings["subs"] + 1],
         "searches": searches[: settings["searches"]],
-        "aspects": [research.clean_text(a, 200) for a in (data.get("aspects") or [])[:6] if str(a).strip()],
+        "aspects": [research.clean_text(a, 200) for a in (data.get("aspects") or [])[:16] if str(a).strip()],
         "cannabisProducts": bool(data.get("cannabis_products")),
+        "literatureSearches": literature[: evidence.QUERY_LIMIT],
+        "officialSources": official,
+        "productSearch": product_search,
     }
 
 
@@ -281,14 +314,21 @@ def prepare(state: dict[str, Any], *, provider: str, model: str, effort: str, ou
     if not state.get("plan"):
         report("plan", f"{who} is planning where to look")
         result = research.ask_checked(
-            provider, prompt=PLAN_PROMPT.format(question=state["question"], subs=f"{settings['subs'] - 1}–{settings['subs']}",
+            provider, prompt=PLAN_PROMPT.format(question=state["question"], literature=evidence.QUERY_LIMIT,
+                                                subs=f"{settings['subs'] - 1}–{settings['subs']}",
                                                 searches=f"{settings['searches'] - 1}–{settings['searches']}"),
             schema=PLAN_SCHEMA, model=model, effort=effort, cancel=cancel, log=logger("plan"), timeout=600,
             label=f"{who} (plan)", spend=spend, lock=lock, system=PLAN_SYSTEM,
-            empty=lambda data: not data.get("subreddits") or not data.get("searches"))
+            empty=lambda data: not (data.get("literature_searches") or data.get("official_sources")
+                                    or (data.get("ocs_products") or {}).get("formats")
+                                    or (data.get("subreddits") and data.get("searches"))))
         state["plan"] = clean_plan(result["data"], state["question"], settings)
         state["topic"]["label"] = state["plan"]["title"]
     plan = state["plan"]
+    if plan.get("literatureSearches") or plan.get("officialSources"):
+        evidence.gather(state, cache_dir=cache_dir, report=report, cancel=cancel)
+        state["seconds"] += round(time.time() - started)
+        return
     report("plan", "Looking in " + ", ".join(f"r/{s['name']}" for s in plan["subreddits"])
            + " for " + ", ".join(f"“{s}”" for s in plan["searches"]))
 
@@ -643,12 +683,16 @@ def document(state: dict[str, Any], answer: dict[str, Any], writer: dict[str, An
                    "days": state["days"]},
         "subreddits": state["subreddits"],
         "sources": state["sources"],
+        **({"evidence": {**state["evidence"], "sources": [
+            {key: value for key, value in source.items() if key != "text"} for source in state["evidence"]["sources"]
+        ]}} if state.get("evidence") else {}),
         "stats": {
             "postsScanned": counts["postsScanned"], "postsRelevant": counts["postsRelevant"],
             "threadsFetched": counts["threadsFetched"], "commentsFetched": counts["commentsFetched"],
             "threadsRead": read["threads"], "commentsRead": read["comments"],
             "brandSearchComments": counts["brandSearchComments"], "brandSearchThreads": counts["brandSearchThreads"],
             "parts": read["parts"], "ocsProducts": counts["ocsProducts"], "ocsTopicProducts": counts["ocsTopicProducts"],
+            "publishedSources": len((state.get("evidence") or {}).get("sources") or []),
             "seconds": seconds,
         },
         "writer": writer,
@@ -680,22 +724,29 @@ WRITING = research.Writing(
     final_prompt=lambda state, packet: ANSWER_PROMPT.format(question=state["question"],
                                                            findings=FINDINGS.get(state["depth"], "5–9")) + packet,
     final_schema=ANSWER_SCHEMA,
-    final_empty=lambda data: not data.get("findings") or not data.get("short_answer"),
+    final_empty=lambda _state, data: not data.get("findings") or not data.get("short_answer"),
     compact_head=lambda state, rows: build_head(state, rows),
     prepare=prepare,
     document=document,
 )
+
+EVIDENCE_WRITING = replace(WRITING, system=evidence.SYSTEM, final_prompt=evidence.final_prompt,
+                           final_schema=evidence.ANSWER_SCHEMA, final_empty=evidence.answer_incomplete)
 
 
 # ── Starting one ──────────────────────────────────────────────────────────
 
 
 def check_question(text: str) -> str:
-    question = " ".join(str(text or "").split())
-    if len(question) < 8:
-        raise ValueError("Type a question, at least a few words.")
+    question = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if len(question) > QUESTION_MAX:
-        raise ValueError(f"Keep the question under {QUESTION_MAX} characters.")
+        raise ValueError(f"Shorten your question to {QUESTION_MAX:,} characters.")
+    if len(question) < 8 or len(question.split(maxsplit=2)) < 3:
+        raise ValueError("Type a question, at least a few words.")
+    try:
+        question.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise ValueError("The question contains invalid Unicode text.") from error
     return question
 
 

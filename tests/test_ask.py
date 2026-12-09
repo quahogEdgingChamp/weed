@@ -11,7 +11,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import ask  # noqa: E402
+import evidence  # noqa: E402
 import llm  # noqa: E402
+import publish_research  # noqa: E402
 import research  # noqa: E402
 
 
@@ -154,7 +156,67 @@ class QuestionTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 jobs.new_entry("question", "why", "quick", "claude")
             entry = jobs.new_entry("question", "  How   do edibles affect sleep?  ", "quick", "claude")
-        self.assertEqual((entry["topic"], entry["query"]), ("question", "How do edibles affect sleep?"))
+        self.assertEqual((entry["topic"], entry["query"]), ("question", "How   do edibles affect sleep?"))
+
+    def test_published_answer_keeps_brief_and_uses_retrieved_source_ids(self) -> None:
+        question = "# Cognitive research brief\n\n" + "- Check peer-reviewed sources.\n" * 220 + "\nDiscuss limitations."
+        statement = {"text": "A synthetic finding.", "sources": ["S1", "S99", "S1"]}
+        answer = {"headline": "Published research", "summary": statement, "sections": [
+            {"title": "Results", "paragraphs": [statement]}],
+            "comparisons": [{"title": "Study comparison", "columns": ["Factor", "Result"],
+                             "rows": [{"cells": ["Timing", "Measured"], "sources": ["S1"]}]}]}
+        plan = {**PLAN, "subreddits": [], "searches": [], "literature_searches": ["cognition"], "official_sources": []}
+        paper = {"title": "A study", "url": "https://pubmed.ncbi.nlm.nih.gov/1234/", "kind": "Clinical trial",
+                 "year": "2025", "text": "Abstract supplied to the writer."}
+        prompts = []
+
+        def writer(_provider, *, prompt, schema, **_):
+            prompts.append(prompt)
+            data = plan if schema is ask.PLAN_SCHEMA else answer
+            return {"data": json.loads(json.dumps(data)), "model": "m", "tokens": {}, "seconds": 1}
+
+        with (mock.patch.object(llm, "ask", side_effect=writer),
+              mock.patch.object(evidence, "literature_search", return_value=[paper]),
+              mock.patch.object(ask, "archive_search") as reddit):
+            path = ask.run(question, provider="grok", out_dir=self.out, progress=lambda *a, **k: None)
+        reddit.assert_not_called()
+        self.assertEqual(len(prompts), 2)
+        self.assertTrue(all(question in prompt for prompt in prompts))
+        self.assertIn(paper["text"], prompts[1])
+        saved = json.loads(path.read_text())
+        self.assertEqual(saved["question"], question)
+        self.assertEqual(saved["evidence"]["sources"], [{"id": "S1", **{k: v for k, v in paper.items() if k != "text"}}])
+        self.assertEqual(saved["guide"]["summary"]["sources"], ["S1"])
+        self.assertEqual(saved["stats"]["publishedSources"], 1)
+
+        public = self.out / "public"
+        with (mock.patch.object(publish_research, "SOURCE", self.out),
+              mock.patch.object(publish_research, "ROOT", self.out),
+              mock.patch.object(publish_research, "TARGET", public)):
+            publish_research.main()
+        self.assertFalse((public / "reports" / path.name).exists())
+        self.assertEqual(json.loads((public / "index.json").read_text())["reports"], [])
+
+    def test_ocs_tables_only_use_live_in_stock_results_in_the_correct_format(self) -> None:
+        def item(handle, sub, available=True, category="Flower", max_thc=24):
+            return {"title": handle, "handle": handle, "available": available, "vendor": "Fixture LP",
+                    "price": "13.80", "price_min": "13.80", "price_max": "27.60",
+                    "tags": [f"category--{category}", f"subcategory--{sub}", "thc_content_min--18",
+                             f"thc_content_max--{max_thc}", "cbd_content_max--1"]}
+
+        products = [
+            item("flower-match", "Dried Flower"), item("roll-match", "Pre-Rolls"),
+            item("out-of-stock", "Pre-Rolls", available=False),
+            item("infused", "Pre-Rolls", category="Extracts"), item("above-filter", "Dried Flower", max_thc=31),
+        ]
+        criteria = evidence.clean_product_search({"formats": ["flower", "prerolls"], "min_thc": 15,
+                                                  "max_thc": 25, "thc_dominant": True})
+        with mock.patch.object(research, "fetch_json", return_value={"resources": {"results": {"products": products}}}):
+            result = evidence.product_options(criteria, self.out, None)
+        groups = result["groups"]
+        self.assertEqual([p["handle"] for p in groups["flower"]["options"]], ["flower-match"])
+        self.assertEqual([p["handle"] for p in groups["prerolls"]["options"]], ["roll-match"])
+        self.assertEqual(groups["prerolls"]["options"][0]["price"], 13.8)
 
     def test_search_words_match_forms(self) -> None:
         patterns = ask.search_patterns(["studying high"])

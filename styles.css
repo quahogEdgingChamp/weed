@@ -6320,6 +6320,27 @@ p.rs-solo {
   color: var(--ink-2);
   font-size: 1rem;
   font-style: italic;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.rs-original-question {
+  max-width: 70ch;
+}
+
+.rs-evidence-answer .rs-section > p {
+  max-width: 78ch;
+  overflow-wrap: anywhere;
+}
+
+.rs-evidence-table td {
+  min-width: 7rem;
+}
+
+.rs-citations {
+  display: inline;
+  font-size: 0.8em;
+  white-space: normal;
 }
 
 .rs-confidence {

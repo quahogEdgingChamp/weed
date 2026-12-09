@@ -97,6 +97,7 @@ DEPTHS: dict[str, dict[str, Any]] = {
 
 STAGES = ("catalog", "reddit", "threads", "parse", "write")
 QUESTION_STAGES = ("plan", "search", "threads", "parse", "write")  # ask.py
+PUBLISHED_QUESTION_STAGES = ("plan", "sources", "parse", "write")
 
 Cancelled = llm.Cancelled  # one class, so a stop inside a model call is a stop
 
@@ -176,8 +177,8 @@ TOPICS: dict[str, dict[str, Any]] = {
 }
 
 CUSTOM = {
-    "label": "Custom search",
-    "blurb": "Your own search words.",
+    "label": "Custom product search",
+    "blurb": "Search product discussions by keyword.",
     "focus": "whatever the community discusses most about this topic",
 }
 
@@ -1805,7 +1806,7 @@ class Writing:
     reduce_note: str
     final_prompt: Callable[[dict[str, Any], str], str]  # (state, packet)
     final_schema: dict[str, Any]
-    final_empty: Callable[[dict[str, Any]], bool]
+    final_empty: Callable[[dict[str, Any], dict[str, Any]], bool]
     compact_head: Callable[[dict[str, Any], int], str]
     prepare: Callable[..., None] | None = None  # gathers the evidence with the model's help
     document: Callable[..., dict[str, Any]] | None = None  # the saved file; None = the guide's
@@ -1825,7 +1826,7 @@ GUIDE = Writing(
         label=state["topic"]["label"], focus=state["topic"]["focus"],
         n_products={"quick": "12–20", "standard": "18–30", "deep": "25–45"}[state["depth"]]) + packet,
     final_schema=REPORT_SCHEMA,
-    final_empty=lambda data: not data.get("products"),
+    final_empty=lambda _state, data: not data.get("products"),
     compact_head=lambda state, rows: compact_head(state, rows=rows),
 )
 
@@ -1834,8 +1835,17 @@ def writing_for(state: dict[str, Any]) -> Writing:
     if state.get("kind") == "question":
         import ask  # imports this module, so only when needed
 
-        return ask.WRITING
+        return ask.EVIDENCE_WRITING if state.get("evidence") else ask.WRITING
     return GUIDE
+
+
+def guide_no_matches(state: dict[str, Any]) -> str:
+    counts = state.get("counts") or {}
+    if state.get("kind") == "question" or counts.get("threadsFetched") != 0 or counts.get("brandSearchThreads"):
+        return ""
+    if state["topic"]["key"] == "custom":
+        return "No Reddit threads matched those product keywords. Try fewer keywords or use Ask a question."
+    return "No Reddit threads matched this product guide. Try a longer research window."
 
 
 def write(state: dict[str, Any], *, provider: str, model: str = "", effort: str = "", light_reading: bool = True,
@@ -1846,6 +1856,8 @@ def write(state: dict[str, Any], *, provider: str, model: str = "", effort: str 
     after every part, so a usage limit (Paused), a Stop, or a server restart
     loses nothing already read. The checkpoint is removed once the guide is saved.
     """
+    if problem := guide_no_matches(state):
+        raise SourceError(problem)
     report, logger = reporter(progress)
     writing = writing_for(state)
     settings = writing.depths.get(state["depth"]) or writing.depths["quick"]
@@ -1890,9 +1902,11 @@ def write(state: dict[str, Any], *, provider: str, model: str = "", effort: str 
                                 report=report, logger=logger, cancel=cancel, spend=spend, lock=lock)
                 state["prepared"] = True
                 save("running")
-            if limit:
+            writing = writing_for(state)
+            published = state["mode"] == "sources"
+            if limit and not published:
                 fit_for_limit(state, limit, report, who, writing)
-            part_head = state["slimHead"] if limit else state["head"]
+            part_head = state["slimHead"] if limit and not published else state["head"]
             batches = state["batches"]
             if batches:
                 todo = [i for i in range(1, len(batches) + 1) if str(i) not in notes]
@@ -1965,14 +1979,21 @@ def write(state: dict[str, Any], *, provider: str, model: str = "", effort: str 
                                 f"({len(packet) // 1000}k characters)")
             else:
                 packet = state["packet"]
-                report("write", f"{who} is reading the threads and writing the guide (a few minutes)",
-                       typical_final=typical_timing(out_dir, key, "final"))
+                typical_final = typical_timing(out_dir, key, "final")
+                if published:
+                    source_count = len(state["evidence"]["sources"])
+                    report("write", f"{who} is writing an answer from {source_count} published sources",
+                           published_sources=source_count, typical_final=typical_final)
+                else:
+                    report("write", f"{who} is reading the threads and writing the guide (a few minutes)",
+                           typical_final=typical_final)
 
-            report("write", f"{who} is writing the guide", final_started=True)
+            report("write", f"{who} is writing the {'answer' if state.get('kind') == 'question' else 'guide'}", final_started=True)
             final_started = time.monotonic()
             result = ask_checked(provider, prompt=writing.final_prompt(state, packet), schema=writing.final_schema,
                                  model=model, effort=effort, cancel=cancel, log=logger("write"), timeout=1800,
-                                 label=who, spend=spend, lock=lock, empty=writing.final_empty, system=writing.system)
+                                 label=who, spend=spend, lock=lock, empty=lambda data: writing.final_empty(state, data),
+                                 system=writing.system)
             guide = result["data"]
             final_model = result["model"]
             record_timing(out_dir, key, "final", time.monotonic() - final_started)
@@ -2010,7 +2031,11 @@ def write(state: dict[str, Any], *, provider: str, model: str = "", effort: str 
         if len(readers) > 1:
             writer["note"] += " Parts were read by " + ", ".join(f"{name} ×{n}" for name, n in readers.items()) + "."
             writer["readers"] = dict(readers)
-        report("write", f"Guide written by {final_model}; {kept} quotes verified, {len(dropped)} dropped")
+        if state.get("evidence"):
+            writer["note"] = "Citation links were matched to retrieved sources."
+            report("write", f"Answer written by {final_model}; citation links checked")
+        else:
+            report("write", f"Guide written by {final_model}; {kept} quotes verified, {len(dropped)} dropped")
         if batches:
             ordered = [batches[int(i) - 1] for i in notes]
             read = {"threads": min(state["counts"]["threadsFetched"], sum(b["threads"] for b in ordered)),
@@ -2168,9 +2193,16 @@ def list_checkpoints(out_dir: Path) -> list[dict[str, Any]]:
     rows = []
     for path in sorted(folder.glob("*.meta.json")) if folder.is_dir() else []:
         try:
-            rows.append(json.loads(path.read_text(encoding="utf-8")))
+            row = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
+        # Older versions saved empty guides as failed writes. A guide in one
+        # pass also has zero parts, so check the actual thread count.
+        if row.get("kind") != "question" and row.get("status") == "failed" and row.get("parts") == 0:
+            state = read_checkpoint(out_dir, row.get("id") or "")
+            if state is not None and (problem := guide_no_matches(state)):
+                row.update(status="no-matches", reason=problem)
+        rows.append(row)
     rows.sort(key=lambda r: r.get("updatedAt") or "", reverse=True)
     return rows
 
@@ -2315,6 +2347,8 @@ class Jobs:
         meta = next((m for m in list_checkpoints(self.out_dir) if m.get("id") == checkpoint), None)
         if meta is None:
             raise ValueError("That paused run is gone.")
+        if meta.get("status") == "no-matches":
+            raise ValueError(meta["reason"])
         if provider == "none":
             raise ValueError("Pick Claude, Codex or Grok to continue with.")
         model, effort = self._check(provider, model, effort)
@@ -2521,9 +2555,11 @@ class Jobs:
                 starts.setdefault("searches", time.time())
             if "part_seconds" in counts:
                 self.job.setdefault("partSeconds", []).append(counts.pop("part_seconds"))
-            if stage not in ("paused",):
+            if stage not in ("paused", "error"):
                 starts.setdefault(stage, time.time())
                 self.job["stage"] = stage
+            if stage == "sources" or "published_sources" in counts:
+                self.job["stages"] = list(PUBLISHED_QUESTION_STAGES)
             self.job["counts"].update(counts)
             self.job["log"].append({"at": now_iso(), "stage": stage, "message": message})
             del self.job["log"][:-300]
@@ -2821,6 +2857,8 @@ def main() -> None:
     except Paused as pause:
         print(f"{pause} Continue with: python3 research.py --resume {pause.checkpoint} [--provider …]")
         raise SystemExit(2)
+    except SourceError as error:
+        raise SystemExit(str(error)) from None
     print(path)
 
 

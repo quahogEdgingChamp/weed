@@ -45,9 +45,7 @@ async function showHome() {
         <div class="page-head">
           <div>
             <h1 id="research-heading">Research</h1>
-            <p class="page-desc">Pick a product type. Cloudline reads what r/TheOCS and r/CanadianCannabisLPs have
-            been saying, lines it up against every product on ocs.ca, and writes a guide you can filter, compare
-            and shop from.</p>
+            <p class="page-desc">Explore community product guides or ask a question that brings together published research and current OCS listings.</p>
           </div>
         </div>
         <div id="rs-job"></div>
@@ -55,7 +53,7 @@ async function showHome() {
         <div id="rs-paused"></div>
         <div id="rs-launch"></div>
         <section class="rs-saved" aria-labelledby="rs-saved-heading">
-          <h2 id="rs-saved-heading" class="rs-h2">Saved guides</h2>
+          <h2 id="rs-saved-heading" class="rs-h2">Saved research</h2>
           <div id="rs-reports" aria-busy="true">${skeletonList()}</div>
         </section>
       </div>`;
@@ -87,9 +85,9 @@ function depthFacts(o, asking) {
   const deepMode = o.depths?.deep?.mode === "batches";
   if (asking) {
     return {
-      quick: ["4 subreddits, the last 2 years", "the ~30 most relevant threads, in one pass"],
-      standard: ["6 subreddits, the last 3 years", "~80 threads, in one pass"],
-      deep: ["8 subreddits, the last 5 years", "~200 threads and a comment search, in parts"],
+      quick: ["a focused source search", "key studies or about 30 Reddit threads"],
+      standard: ["a broader source search", "more studies or about 80 Reddit threads"],
+      deep: ["the widest source search", "more studies or about 200 Reddit threads and a comment search"],
     }[ui.depth];
   }
   return {
@@ -143,7 +141,7 @@ function renderLaunch() {
   if (!o.topics.some((t) => t.key === ui.topic)) ui.topic = o.topics[0]?.key || "custom";
   const writing = ui.provider !== "none";
   const [covers, reads] = depthFacts(o, asking);
-  const deepCost = writing && ui.depth === "deep"
+  const deepCost = writing && !asking && ui.depth === "deep"
     ? "Deep makes one model call per part (often 8–15) plus one to write: several times a quick run's usage. A lighter model keeps that down."
     : "";
 
@@ -160,9 +158,9 @@ function renderLaunch() {
       <div class="rs-field">
         ${asking ? `<label class="rs-option-label" for="rs-question">${STEP(1)}Your question</label>
         <div class="rs-ask">
-          <span>The writer picks where on Reddit people talk about it, searches there, reads the threads and answers
-          from what people actually report, with their words quoted.</span>
-          <textarea id="rs-question" rows="3" maxlength="300" placeholder="How do live resin carts affect studying? · Is a dry herb vape worth it over joints? · What helps with cotton mouth?">${esc(ui.question)}</textarea>
+          <span id="rs-question-help">Paste a research brief or ask a short question. Scientific questions use studies and official sources. Ask for Ontario products to include live OCS listings. Finished answers are saved on this server.</span>
+          <textarea id="rs-question" rows="7" aria-describedby="rs-question-help rs-question-length" placeholder="What does the evidence say about next-day effects of THC?">${esc(ui.question)}</textarea>
+          <span class="rs-hint" id="rs-question-length">${questionLength()}</span>
         </div>` : `<fieldset class="rs-topics-set">
           <legend class="rs-option-label">${STEP(1)}What to research</legend>
           <div class="rs-topics">
@@ -177,10 +175,11 @@ function renderLaunch() {
             .join("")}
           </div>
         </fieldset>
-        <label class="rs-query" ${ui.topic === "custom" ? "" : "hidden"}>
-          <span>What should it look for? Every word has to appear in a post.</span>
+        <div class="rs-query" ${ui.topic === "custom" ? "" : "hidden"}>
+          <label for="rs-query">Use up to eight product keywords. A result must match them all.</label>
           <input id="rs-query" type="text" maxlength="120" placeholder="e.g. cold cure rosin, blueberry cart, infused pre-roll" value="${esc(ui.query)}" />
-        </label>`}
+          <div>${askSearchButton()}</div>
+        </div>`}
       </div>
       <div class="rs-options">
         <div>
@@ -206,7 +205,7 @@ function renderLaunch() {
                 ${available ? "" : `title="The ${p} CLI isn't installed on the server"`}>${PROVIDER_LABEL[p]}</button>`;
             }).join("")}
           </div>
-          <p class="rs-hint">${esc(WRITER_HINT[ui.provider] || "")}${writing ? " Every quote is checked against the real comment." : ""}</p>
+          <p class="rs-hint">${esc(WRITER_HINT[ui.provider] || "")}${writing && !asking ? " Every quote is checked against the real comment." : ""}</p>
           ${asking ? "" : `<label class="rs-check"><input type="checkbox" id="rs-counts" ${writing ? "" : "checked"} />
             Counts only: no model writes it</label>`}
           ${writing ? `<label class="rs-check"><input type="checkbox" id="rs-auto" ${ui.autoContinue ? "checked" : ""} />
@@ -217,6 +216,10 @@ function renderLaunch() {
       <div class="rs-start-foot" id="rs-start-foot">${startFoot()}</div>
     </section>`;
   });
+}
+
+function questionLength() {
+  return `${Core.researchQuestionLength(ui.question).toLocaleString()} / ${Core.RESEARCH_QUESTION_MAX.toLocaleString()} characters`;
 }
 
 /* The footer: what will run, roughly how long, and the button. Redrawn on
@@ -231,7 +234,7 @@ function startFoot() {
   const topic = asking
     ? "Question"
     : ui.topic === "custom"
-      ? ui.query.trim() ? `“${ui.query.trim()}”` : "Custom search"
+      ? ui.query.trim() ? `“${ui.query.trim()}”` : "Custom product search"
       : o.topics.find((t) => t.key === ui.topic)?.label || ui.topic;
   const parts = [topic, DEPTH_LABEL[ui.depth]];
   if (writing) {
@@ -386,6 +389,10 @@ function renderJob() {
   const stages = (job.stages || GUIDE_STAGES).map((key) => [key, STAGE_LABELS[key] || key]);
   const reached = stages.findIndex(([key]) => key === job.stage);
   const counts = job.counts || {};
+  const emptyRun = job.status !== "running" && ui.overview.checkpoints?.find(
+    (run) => run.id === job.checkpoint && run.status === "no-matches"
+  );
+  const noMatches = emptyRun || (job.kind !== "question" && job.status === "error" && counts.posts_relevant === 0);
   const facts = [
     ["posts_scanned", "posts scanned"],
     ["posts_relevant", job.kind === "question" ? "threads look relevant" : "on topic"],
@@ -395,6 +402,7 @@ function renderJob() {
     ["comments_fetched", "comments fetched"],
     ["comments_read", "comments fetched"],
     ["brand_search_comments", "found by brand search"],
+    ["published_sources", "published sources"],
     ["parts", "parts to read"],
     ["parts_done", "parts read"],
     ["ocs_topic", "OCS products"],
@@ -405,11 +413,13 @@ function renderJob() {
       ? `Researching ${esc(job.label)}`
       : job.status === "done"
         ? `Finished: ${esc(job.label)}`
-        : job.status === "paused"
-          ? `Paused: ${esc(job.label)}`
-          : job.status === "cancelled"
-            ? `Stopped: ${esc(job.label)}`
-            : `Failed: ${esc(job.label)}`;
+        : noMatches
+          ? `No matches for ${esc(job.label)}`
+          : job.status === "paused"
+            ? `Paused: ${esc(job.label)}`
+            : job.status === "cancelled"
+              ? `Stopped: ${esc(job.label)}`
+              : `Failed: ${esc(job.label)}`;
   const canContinue = job.checkpoint && (job.status === "paused" || job.status === "cancelled");
 
   box.innerHTML = `
@@ -419,7 +429,7 @@ function renderJob() {
           <h2 id="rs-job-heading" class="panel-title">${title}</h2>
           <p class="rs-hint">${esc(job.depth)} · ${esc(
             job.llm
-              ? `${PROVIDER_LABEL[job.provider || "claude"] || "Claude"} writes the guide${job.model ? ` (${job.model}${job.effort ? `, ${job.effort}` : ""})` : ""}`
+              ? `${PROVIDER_LABEL[job.provider || "claude"] || "Claude"} writes the ${job.kind === "question" ? "answer" : "guide"}${job.model ? ` (${job.model}${job.effort ? `, ${job.effort}` : ""})` : ""}`
               : "counts only"
           )} · ${elapsed(job.startedAt, job.finishedAt)}</p>
           ${
@@ -436,10 +446,10 @@ function renderJob() {
           job.status === "running"
             ? `<button class="btn btn-secondary btn-small" type="button" data-act="cancel">Stop</button>`
             : job.status === "done"
-              ? `<button class="btn btn-primary btn-small" type="button" data-open="${esc(job.report)}">Open guide</button>`
-              : canContinue
-                ? continueButtons({ id: job.checkpoint, provider: job.provider, model: job.model, effort: job.effort })
-                : ""
+              ? `<button class="btn btn-primary btn-small" type="button" data-open="${esc(job.report)}">Open ${job.kind === "question" ? "answer" : "guide"}</button>`
+              : emptyRun || canContinue
+                ? continueButtons(emptyRun || { id: job.checkpoint, provider: job.provider, model: job.model, effort: job.effort })
+                : noMatches && job.topic === "custom" ? askSearchButton(job.query) : ""
         }
       </div>
       <ol class="rs-steps">
@@ -459,7 +469,9 @@ function renderJob() {
       <ul class="rs-log" aria-live="polite">${log.map((line) => `<li>${esc(line.message)}</li>`).join("")}</ul>
       ${fullLog(job)}
       ${
-        job.status === "paused" && job.continuesAt
+        emptyRun
+          ? `<p class="rs-error">${esc(emptyRun.reason)}</p>`
+          : job.status === "paused" && job.continuesAt
           ? `<p class="rs-paused-note">${esc(job.error || "Paused.")} Everything read so far is saved, and it
               continues by itself about <strong>${esc(clock(job.continuesAt))}</strong> (see Up next). To finish
               sooner, pick another writer or model under “Who writes the guide”.</p>`
@@ -511,9 +523,17 @@ function fullLog(job) {
   </details>`;
 }
 
+function askSearchButton(query = "") {
+  return `<button class="btn btn-secondary btn-small" type="button" data-act="ask-search" data-query="${esc(query)}">Ask as a question</button>`;
+}
+
 /* Continue with the writer the run used, or with whatever is picked in the
    launcher below (another provider, or another model). */
 function continueButtons(run) {
+  const discard = `<button class="btn btn-ghost btn-small" type="button" data-discard="${esc(run.id)}">Discard</button>`;
+  if (run.status === "no-matches") {
+    return `<div class="rs-continue">${run.topic.key === "custom" ? askSearchButton(run.topic.query) : ""}${discard}</div>`;
+  }
   const same = { provider: run.provider || "claude", model: run.model || "", effort: run.effort || "" };
   const picked = { provider: ui.provider, model: ui.provider === "none" ? "" : currentModel(), effort: ui.provider === "none" ? "" : ui.choice[ui.provider].effort };
   const describe = (w) => `${PROVIDER_LABEL[w.provider] || w.provider}${w.model ? ` (${w.model})` : ""}`;
@@ -537,7 +557,7 @@ function continueButtons(run) {
             ${verb}${busy ? "finish" : "Finish"} with ${esc(describe(picked))}</button>`
         : ""
     }
-    <button class="btn btn-ghost btn-small" type="button" data-discard="${esc(run.id)}">Discard</button>
+    ${discard}
   </div>`;
 }
 
@@ -627,19 +647,19 @@ function renderPaused() {
       ? `${PROVIDER_LABEL[c.provider] || "The writer"} hit its usage limit${c.resets ? `; resets ${c.resets}` : ""}`
       : c.status === "stopped"
         ? "Stopped by you"
-        : c.status === "failed"
+        : c.status === "failed" || c.status === "no-matches"
           ? c.reason || "The writer couldn't finish"
           : "Interrupted (the server restarted mid-run)";
   box.innerHTML = `<section class="rs-saved" aria-labelledby="rs-paused-heading">
-    <h2 id="rs-paused-heading" class="rs-h2">Waiting to continue</h2>
+    <h2 id="rs-paused-heading" class="rs-h2">Unfinished runs</h2>
     <ul class="rs-report-list">${runs
       .map(
         (c) => `<li class="card rs-paused-item">
           <div class="rs-paused-text">
             <span class="rs-eyebrow">${c.kind === "question" ? "Question · " : ""}${esc(c.topic?.label || "Research")} · ${esc(c.depth)} · started ${esc(when(c.createdAt))}</span>
             <span class="rs-report-title">${esc(why(c))}</span>
-            <span class="rs-hint">${c.parts ? `${num(c.partsDone)} of ${num(c.parts)} parts read and saved` : "Evidence gathered and saved; the guide isn't written yet"} ·
-              was using ${esc(PROVIDER_LABEL[c.provider] || c.provider || "?")}${c.model ? ` (${esc(c.model)})` : ""}</span>
+            ${c.status === "no-matches" ? "" : `<span class="rs-hint">${c.parts ? `${num(c.partsDone)} of ${num(c.parts)} parts read and saved` : "Evidence gathered and saved; the guide isn't written yet"} ·
+              was using ${esc(PROVIDER_LABEL[c.provider] || c.provider || "?")}${c.model ? ` (${esc(c.model)})` : ""}</span>`}
           </div>
           ${continueButtons(c)}
         </li>`
@@ -862,9 +882,11 @@ function reportItem(r) {
         r.archived ? ` · archived${r.archivedAt ? ` ${esc(when(r.archivedAt))}` : ""}` : ""
       }</span>
       <span class="rs-report-title">${esc(r.headline || "Untitled guide")}</span>
-      ${r.kind === "question" && r.question ? `<span class="rs-hint rs-asked">“${esc(r.question)}”</span>` : ""}
-      <span class="rs-report-stats">${r.kind === "question" ? `${num(r.findings)} findings` : `${num(r.products)} products`} · ${num(s.postsScanned)} posts ${r.kind === "question" ? "found" : "scanned"} ·
-        ${num(s.commentsRead)} comments ${s.threadsFetched != null ? "read" : "fetched"}</span>
+      ${r.kind === "question" && r.question && r.question.length <= 240 ? `<span class="rs-hint rs-asked">“${esc(r.question)}”</span>` : ""}
+      <span class="rs-report-stats">${s.publishedSources ? `${num(s.publishedSources)} published sources`
+        : `${r.kind === "question" ? `${num(r.findings)} findings` : `${num(r.products)} products`} ·
+        ${num(s.postsScanned)} posts ${r.kind === "question" ? "found" : "scanned"} · ${num(s.commentsRead)} comments
+        ${s.threadsFetched != null ? "read" : "fetched"}`}</span>
       <span class="rs-report-by">${esc(by[0].toUpperCase() + by.slice(1))}${
         r.readers ? `; parts read by ${esc(Object.entries(r.readers).map(([who, n]) => `${who} ×${n}`).join(", "))}` : ""
       }</span>

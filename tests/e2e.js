@@ -554,7 +554,7 @@ function plantResearchQueue() {
     await rs.waitForSelector("#rs-paused-heading");
     order = await titles();
     check(order.length === 1 && /flower/i.test(order[0]), "taking the paused run out leaves the other");
-    check(await rs.isVisible("#rs-paused >> text=Hash & kief"), "and puts it back under Waiting to continue");
+    check(await rs.isVisible("#rs-paused >> text=Hash & kief"), "and puts it back under Unfinished runs");
     check(JSON.parse(fs.readFileSync(path.join(WORK, "research", "queue.json"), "utf8")).queue.length === 1,
       "the change is saved for restarts");
     check(await noHorizontalScroll(rs), "no sideways scrolling");
@@ -655,6 +655,28 @@ function plantResearchQueue() {
     check(!(await qa.$("#rs-counts")), "counts only is off for questions");
     check(await qa.isDisabled("#rs-start"), "Start waits for a question");
     check(await qa.isVisible("#rs-start-why >> text=Type your question first"), "and says why");
+    const brief = "# Research brief\n\n" + "- Check the original study and its limitations.\n".repeat(170)
+      + "\n## Expected output\nInclude current flower and pre-roll tables.";
+    await qa.focus("#rs-question");
+    await qa.keyboard.insertText(brief);
+    check(await qa.inputValue("#rs-question") === brief, "pasting a long brief keeps every line");
+    await qa.keyboard.press("Enter");
+    check(await qa.inputValue("#rs-question") === brief + "\n", "Enter adds a new line");
+    await qa.reload();
+    await qa.waitForSelector("#rs-question");
+    check(await qa.inputValue("#rs-question") === brief + "\n", "reload restores the full draft");
+    await qa.fill("#rs-question", brief.repeat(2));
+    check(await qa.isDisabled("#rs-start") && (await qa.textContent("#rs-start-why")).includes("12,000"),
+      "an over-limit brief stays editable and shows the limit");
+    await qa.fill("#rs-question", brief);
+    let submittedQuestion;
+    await qa.route("**/api/research/jobs", async (route) => {
+      submittedQuestion = route.request().postDataJSON().query;
+      await route.fulfill({ json: { error: "Test intercepted the run." }, status: 409 });
+    });
+    await qa.click("#rs-start");
+    check(await waitFor(() => submittedQuestion === brief), "the launch request sends the full brief");
+    await qa.unroute("**/api/research/jobs");
     await qa.click(`[data-open="${answer}"]`);
     await qa.waitForSelector(".rs-answer #rs-findings");
     check(await qa.isVisible("text=How do live resin carts affect studying?"), "the answer shows the question");
@@ -707,6 +729,27 @@ function plantResearchQueue() {
     await rl.waitForSelector("#rs-start");
     check((await rl.inputValue("#rs-query")) === "cold cure" && await rl.isChecked("input[name=rs-topic][value=custom]")
       && (await rl.getAttribute("[data-depth=deep]", "aria-pressed")) === "true", "a reload keeps the form as it was");
+    await rl.click("#rs-launch [data-act=ask-search]");
+    check((await rl.inputValue("#rs-question")) === "cold cure", "custom product keywords can be carried into Ask a question");
+
+    const emptySearch = "Quiet places to sit outdoors in East York";
+    const emptyId = "custom-east-york-20260101T000000Z";
+    const emptyTopic = { key: "custom", label: emptySearch, query: emptySearch };
+    const checkpointFolder = path.join(WORK, "research", "checkpoints");
+    fs.writeFileSync(path.join(checkpointFolder, `${emptyId}.json`), JSON.stringify({
+      version: 1, topic: emptyTopic, counts: { threadsFetched: 0 },
+    }));
+    fs.writeFileSync(path.join(checkpointFolder, `${emptyId}.meta.json`), JSON.stringify({
+      id: emptyId, kind: "guide", topic: emptyTopic, depth: "deep", status: "failed", parts: 0, provider: "codex",
+      reason: "Codex failed twice: an empty answer", createdAt: "2026-01-01T00:00:00Z",
+    }));
+    await rl.reload();
+    const emptyRun = rl.locator("#rs-paused li").filter({ hasText: emptySearch });
+    await emptyRun.waitFor();
+    check((await emptyRun.textContent()).includes("No Reddit threads matched") && (await emptyRun.locator("[data-resume]").count()) === 0,
+      "an older empty run explains the missing matches and offers no writer retry");
+    await emptyRun.getByRole("button", { name: "Ask as a question" }).click();
+    check((await rl.inputValue("#rs-question")) === emptySearch, "recovering an empty run fills in its original question");
 
     const count = (which) => rl.$eval(`[data-list=${which}] .tab-count`, (el) => Number(el.textContent));
     await rl.waitForSelector(`[data-archive="${guide}"]`);

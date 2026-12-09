@@ -242,6 +242,19 @@ class ServerTest(unittest.TestCase):
             status, _, _ = self.request("GET", f"/api/snapshots/{name}")
             self.assertEqual(status, 404)
 
+    def test_research_api_keeps_a_long_question_and_rejects_over_limit(self) -> None:
+        question = "# Research brief\n\n" + "- Include citations. 📚\n" * 320 + "Include the final checklist."
+        body = {"topic": "question", "provider": "codex", "query": question}
+        with (mock.patch.object(serve.llm, "binary", return_value="/bin/true"),
+              mock.patch.object(serve.research.Jobs, "launch", return_value={"id": "test"}) as launch):
+            status, _, _ = self.request("POST", "/api/research/jobs", body)
+            self.assertEqual(status, 202)
+            self.assertEqual(launch.call_args.args[0]["query"], question)
+            status, response, _ = self.request("POST", "/api/research/jobs", {**body, "query": question * 3})
+        self.assertEqual(status, 400)
+        self.assertIn("12,000", response["error"])
+        launch.assert_called_once()
+
     def test_only_public_files_are_served(self) -> None:
         self.put("", [{"id": "a", "name": "secret"}])
         for path in ["/", "/index.html", "/js/01-setup.js", "/js/36-research-events.js", "/core.js", "/styles.css", "/sw.js", "/manifest.webmanifest", "/icon.svg"]:

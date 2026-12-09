@@ -311,6 +311,36 @@ class PauseTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
+    def test_empty_custom_search_stops_before_calling_a_writer(self) -> None:
+        post = {"id": "post", "title": "Which hash do you like?"}
+        with (mock.patch.object(research, "load_catalog", return_value=[]),
+              mock.patch.object(research, "scan_subreddit", return_value=([post], "arctic")),
+              mock.patch.object(research.llm, "ask") as model):
+            with self.assertRaisesRegex(research.SourceError, "No Reddit threads.*Ask a question"):
+                research.run("custom", "quiet Toronto parks", depth="deep", provider="codex", out_dir=self.out,
+                             progress=lambda *args, **counts: None)
+        model.assert_not_called()
+        self.assertEqual(research.list_checkpoints(self.out), [])
+        self.assertEqual(research.list_reports(self.out), [])
+
+    def test_older_empty_checkpoint_can_be_recovered_as_a_question(self) -> None:
+        state = fake_state()
+        state.update(status="failed", reason="Codex failed twice: an empty answer")
+        state["topic"].update(key="custom", label="quiet Toronto parks", query="quiet Toronto parks")
+        state["counts"].update(postsRelevant=0, threadsFetched=0, commentsFetched=0)
+        research.save_checkpoint(self.out, state)
+
+        meta = research.list_checkpoints(self.out)[0]
+        self.assertEqual(meta["status"], "no-matches")
+        self.assertEqual(meta["topic"]["query"], "quiet Toronto parks")
+        with self.assertRaisesRegex(ValueError, "No Reddit threads.*Ask a question"):
+            research.Jobs(self.out).resume_entry(state["id"], "codex")
+        with mock.patch.object(research.llm, "ask") as model:
+            with self.assertRaisesRegex(research.SourceError, "No Reddit threads.*Ask a question"):
+                research.resume(state["id"], provider="codex", out_dir=self.out)
+        model.assert_not_called()
+        self.assertEqual(research.read_checkpoint(self.out, state["id"]), state)
+
     def fake_ask(self, fail_parts=(), fail_final=False, calls=None):
         import llm
 
